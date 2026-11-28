@@ -15,7 +15,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { generationApi } from "../api/generation";
-import { projectApi, type CardRow, type ScryfallFaceSource } from "../api/project";
+import { faceArtKind, projectApi, type CardRow, type ScryfallFaceSource } from "../api/project";
 import type { BackMode, CardSearchHit, CardVariant, CustomImage, ImageOrigin } from "../api/types";
 import { useBackLibrary } from "../cardBacks";
 import { useProject } from "../context/ProjectContext";
@@ -34,6 +34,24 @@ const SOURCE_LABELS: Record<SideSource, string> = {
   custom: "Custom",
   backs: "Backs",
 };
+
+/** The source a face of the card prints from, once `staged` applies: the
+ *  tab the picker opens that face on. */
+export function faceSourceOf(
+  card: CardRow,
+  staged: StagedChanges | null,
+  face: number,
+): SideSource {
+  const choice = staged?.faces.get(face);
+  if (choice) return choice.kind === "printing" ? "scryfall" : choice.kind === "art" ? "mpc" : "custom";
+  const art = card.face_art?.find((fa) => fa.face === face);
+  return art ? faceArtKind(art) : "scryfall";
+}
+
+/** The source a Back Card prints from: its own Scryfall face, or its art. */
+export function backCardSourceOf(back: BackFields): SideSource {
+  return back.back_art ? faceArtKind(back.back_art) : "scryfall";
+}
 
 /** What a card's Reverse is set to: the three stored fields. */
 export type BackFields = Pick<CardRow, "back_mode" | "back_card" | "back_image_id" | "back_art">;

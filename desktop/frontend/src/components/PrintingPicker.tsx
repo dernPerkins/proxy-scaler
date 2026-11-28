@@ -46,8 +46,10 @@ import {
   SourceSwitch,
   PickerSearch,
   backAfter,
+  backCardSourceOf,
   backRow,
   backSourceOf,
+  faceSourceOf,
   frontAfter,
   type SideSource,
 } from "./PickerSides";
@@ -675,9 +677,24 @@ export function PrintingGridModal(props: {
     backName: "Back",
   });
   const doubleFaced = frontInfo.faces > 1;
-  const [frontSource, setFrontSource] = useState<SideSource>(props.initial.source);
+  // Each side opens on the source it prints from. Custom art always does
+  // (nothing asks for it by name); otherwise the tab asked for.
+  const [frontSource, setFrontSource] = useState<SideSource>(() => {
+    if (!unified) return props.initial.source;
+    const frontFace = side === "front" ? props.initial.face : 0;
+    return faceSourceOf(stored, props.walk.staged, frontFace) === "custom"
+      ? "custom"
+      : props.initial.source;
+  });
+  // What the Back prints from: a Back Card's face or art, or a
+  // double-faced card's own back face.
+  const backPrints: SideSource = backCard
+    ? backCardSourceOf(back)
+    : doubleFaced
+      ? faceSourceOf(stored, props.walk.staged, 1)
+      : "backs";
   const [backPicked, setBackPicked] = useState<SideSource | null>(
-    props.initial.face === 1 ? props.initial.source : null,
+    props.initial.face === 1 && backPrints !== "custom" ? props.initial.source : null,
   );
   const mpcOk = stored.scryfall_id != null && serverSupportsMpcFill(serverVersion);
   const frontSources: SideSource[] = mpcOk ? ["scryfall", "mpc", "custom"] : ["scryfall", "custom"];
@@ -692,9 +709,11 @@ export function PrintingGridModal(props: {
   const backSource: SideSource =
     backPicked && backSources.includes(backPicked)
       ? backPicked
-      : backCard || doubleFaced
-        ? "scryfall"
-        : "backs";
+      : backSources.includes(backPrints)
+        ? backPrints
+        : backCard || doubleFaced
+          ? "scryfall"
+          : "backs";
   const viewSource: SideSource = side === "front" ? frontSource : backSource;
   const backTarget =
     unified && side === "back" && (viewSource === "scryfall" || viewSource === "mpc")
