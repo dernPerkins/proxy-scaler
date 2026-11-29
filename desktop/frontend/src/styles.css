@@ -1222,11 +1222,205 @@ html.notch-full-screen .tabs a {
   flex-wrap: wrap;
   margin: 22px 0 4px;
 }
+/* The Row view's first row rules a line straight under the header: give the
+   header's buttons the room below that they have above. */
+.decklist-head.is-row {
+  margin-bottom: 16px;
+}
 .decklist-actions {
   display: flex;
   gap: 8px;
   align-items: center;
   margin-left: auto;
+}
+
+/* Deck Coverage (DeckCoverage.tsx): the header's "is the deck ready to print"
+   capsule — a ring that closes as cards become ready — and its popover. */
+.deck-cov {
+  position: relative;
+  display: inline-flex;
+}
+.deck-cov-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 12px 0 7px;
+  border: none;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--text-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  transition: background 160ms ease;
+}
+.deck-cov-pill:hover,
+.deck-cov-pill[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+}
+.deck-cov-pill b {
+  color: var(--text);
+  font-weight: 600;
+}
+.deck-cov-pill.is-ready {
+  color: var(--text);
+}
+.deck-cov-pill circle {
+  fill: none;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  transition: stroke-dasharray 500ms cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+.deck-cov-track {
+  stroke: color-mix(in srgb, var(--text) 16%, transparent);
+}
+.deck-cov-arc {
+  stroke: #30d158;
+}
+.deck-cov-pill.is-ready .deck-cov-arc {
+  stroke-width: 1.8;
+}
+.deck-cov-work {
+  stroke: #0a84ff;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+.deck-cov-check {
+  fill: none;
+  stroke: #30d158;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.deck-cov-fail {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ff453a;
+}
+.deck-cov-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 60;
+  width: 280px;
+  padding: 14px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  backdrop-filter: blur(24px) saturate(1.6);
+  -webkit-backdrop-filter: blur(24px) saturate(1.6);
+  box-shadow:
+    0 0 0 0.5px color-mix(in srgb, var(--text) 18%, transparent),
+    0 12px 40px rgba(0, 0, 0, 0.28);
+  font-size: 12.5px;
+  animation: deck-cov-pop 160ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+  transform-origin: 24px 0;
+}
+@keyframes deck-cov-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+.deck-cov-pop-head {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+.deck-cov-row {
+  display: grid;
+  grid-template-columns: 64px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  height: 24px;
+  font-variant-numeric: tabular-nums;
+}
+/* One segment per state, sized by its count; what hasn't started is the
+   bar's own track. */
+.deck-cov-bar {
+  display: flex;
+  overflow: hidden;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+}
+.deck-cov-bar i {
+  min-width: 2px;
+  transition: flex-grow 400ms ease;
+}
+.deck-cov-bar .is-done {
+  background: #30d158;
+}
+.deck-cov-bar .is-running,
+.deck-cov-legend .is-running {
+  background: var(--run);
+}
+.deck-cov-bar .is-running {
+  animation: pulse 1.4s ease-in-out infinite;
+}
+.deck-cov-bar .is-pending {
+  background: #d9a514;
+}
+.deck-cov-bar .is-failed,
+.deck-cov-legend .is-failed {
+  background: var(--err);
+}
+.deck-cov-row-n {
+  font-weight: 600;
+}
+.deck-cov-row-n em {
+  color: var(--text-faint);
+  font-style: normal;
+  font-weight: 400;
+}
+.deck-cov-legend {
+  display: flex;
+  gap: 14px;
+  margin-top: 8px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+.deck-cov-legend i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 3px;
+  border-radius: 50%;
+}
+.deck-cov-next {
+  width: 100%;
+  height: 28px;
+  margin-top: 12px;
+  border: none;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.deck-cov-next:hover {
+  background: color-mix(in srgb, var(--text) 15%, transparent);
+}
+/* The tile or row Show Next Unready Card lands on. */
+.deck-cov-flash {
+  animation: deck-cov-flash 1.4s ease-out;
+}
+@keyframes deck-cov-flash {
+  0%,
+  40% {
+    box-shadow: 0 0 0 3px var(--accent);
+  }
+  100% {
+    box-shadow: 0 0 0 3px transparent;
+  }
 }
 
 /* The Decklist's Grid view (DeckGrid.tsx): three tiles to a row, the

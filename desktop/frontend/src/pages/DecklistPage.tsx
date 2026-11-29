@@ -101,6 +101,7 @@ import LibraryAddPanel from "../components/LibraryAddPanel";
 import AddCards from "../components/AddCards";
 import GridZoomDock from "../components/GridZoomDock";
 import { useGridCardSize } from "../gridZoom";
+import DeckCoverage from "../components/DeckCoverage";
 import { useTokensOnly } from "../tokensOnly";
 
 // Generation-machine-local directory names, fixed and not
@@ -1120,10 +1121,22 @@ export default function DecklistPage() {
     .filter((c) => c.custom_image_id == null && isDoubleFaced(c))
     .map((c) => c.id)
     .join(",");
+  // The cards with a Back Card: a transform side the user defined, which
+  // follows the same PDF setting (docs/adr/0012). They get transform
+  // placements too, so its tile can be placed like any other; they are not
+  // double-faced in any other sense (no Front | Back switch, no second face).
+  const backCardKey = cards
+    .filter((c) => c.custom_image_id == null && c.back_mode === "card" && c.back_card != null)
+    .map((c) => c.id)
+    .join(",");
   useEffect(() => {
-    setDoubleFacedCards(doubleFacedKey ? doubleFacedKey.split(",").map(Number) : []);
-  }, [doubleFacedKey, setDoubleFacedCards]);
+    const ids = (key: string) => (key ? key.split(",").map(Number) : []);
+    setDoubleFacedCards([...new Set([...ids(doubleFacedKey), ...ids(backCardKey)])]);
+  }, [doubleFacedKey, backCardKey, setDoubleFacedCards]);
   const transformsOnTheirOwn = !(settings.back_printing && settings.back_faces_as_reverse);
+  // A Back Card prints as a card of its own only while backs print at all:
+  // with back printing off it is not printed, unlike a real transform side.
+  const backCardsOnTheirOwn = settings.back_printing && !settings.back_faces_as_reverse;
   // The Grid's tiles: every printed copy, in print order.
   const copies = useMemo(
     () =>
@@ -1133,17 +1146,28 @@ export default function DecklistPage() {
         placements,
         // Not a card whose Back Card took its transform side's place: that
         // side leaves the print, so it has no tile. Its placements are
-        // kept, and the tile returns where it was with the real back.
-        new Set(
-          transformsOnTheirOwn && doubleFacedKey
+        // kept, and the tile returns where it was with the real back. The
+        // Back Card takes them over while it prints as a card of its own.
+        new Set([
+          ...(transformsOnTheirOwn && doubleFacedKey
             ? doubleFacedKey
                 .split(",")
                 .map(Number)
                 .filter((id) => cards.find((c) => c.id === id)?.back_mode !== "card")
-            : [],
-        ),
+            : []),
+          ...(backCardsOnTheirOwn && backCardKey ? backCardKey.split(",").map(Number) : []),
+        ]),
       ),
-    [cards, settings.sort_primary, settings.sort_descending, placements, transformsOnTheirOwn, doubleFacedKey],
+    [
+      cards,
+      settings.sort_primary,
+      settings.sort_descending,
+      placements,
+      transformsOnTheirOwn,
+      doubleFacedKey,
+      backCardsOnTheirOwn,
+      backCardKey,
+    ],
   );
 
   async function clearFaceArt(card: CardRow, face: number) {
@@ -1539,7 +1563,7 @@ export default function DecklistPage() {
         </CollapseY>
         {fileInputs}
 
-        <div className="decklist-head">
+        <div className={"decklist-head" + (viewMode === "row" ? " is-row" : "")}>
           <h2>
             {/* Every printed card — what the Grid draws as tiles: each copy,
                 and each transform side while it prints as a card of its own. */}
@@ -1559,6 +1583,15 @@ export default function DecklistPage() {
               ]}
             />
           </span>
+          {/* How much of the deck is downloaded and upscaled at the sidebar's
+              Model + DPIs: the per-card status both views show, summed. */}
+          <DeckCoverage
+            copies={copies}
+            facesFor={facesForCard}
+            model={settings.model}
+            dpis={settings.dpi_targets}
+            library={libraryById}
+          />
           <div className="decklist-actions" data-tour="deck-actions">
             <SortSelect />
             {ownBackCount > 0 && (
@@ -1856,7 +1889,7 @@ function CardRowView(props: {
   }
 
   return (
-    <div className="card-row" data-tour="card-row">
+    <div className="card-row" data-tour="card-row" data-card-id={card.id}>
       <div className="card-main">
         {/* The card's own name leads — it's what was imported and what
             everything else matches on — with what's printed on this

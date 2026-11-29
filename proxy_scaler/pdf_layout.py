@@ -1370,7 +1370,8 @@ def match_quantities(
             # A Back Card takes the place of a double-faced card's own back
             # face: that face leaves the print entirely, whatever prints
             # there (its own image, another printing's, a custom), paired
-            # or not (docs/adr/0011).
+            # or not (docs/adr/0011). Unpaired, the Back Card is the card
+            # that prints in its place (docs/adr/0012).
             return (face or 0) >= 1 and entry.back_mode == "card" and entry.back_card is not None
 
         def _overridden(entry: DeckEntry) -> bool:
@@ -1539,8 +1540,9 @@ class PrintSlot:
     """One physical printed card: a front, and what goes on its Reverse.
 
     `reverse` is the card image printed on this card's back: its Back
-    Card (docs/adr/0011), or its transform side when that is being
-    printed on its own back. It is None when the Reverse should take
+    Card (docs/adr/0011) or its transform side, when that is being
+    printed on its own back (a Back Card printing as a card of its own,
+    docs/adr/0012, is a slot of its own instead). It is None when the Reverse should take
     a Back Image (or nothing) instead — which one is `resolve_reverse`'s
     call, from `back_mode`/`back_hash` (this card's own choice, copied
     from its PrintUnit) and the project's defaults. None does NOT mean
@@ -1655,6 +1657,7 @@ def build_print_slots(
     pair_back_faces: bool,
     copy_order: Sequence[int] | None = None,
     face_order: Sequence[tuple[int, int]] | None = None,
+    promote_back_cards: bool = False,
 ) -> list[PrintSlot]:
     """Flatten matched units into one PrintSlot per physical printed card.
 
@@ -1694,6 +1697,19 @@ def build_print_slots(
     front's Reverse, so its face-1 items emit nothing — as do those of a
     card that turns out not to be double-faced. An entry with no face-1
     items behaves exactly as under copy_order.
+
+    `promote_back_cards` is the same setting seen from a Back Card
+    (docs/adr/0012): a Back Card is a transform side the user defined, so
+    while transform sides print as cards of their own (back printing on,
+    pairing off) it does too. Each copy of its front is then followed by a
+    slot whose front is the Back Card, and both take the back any other
+    card would — the front's "card" choice is spent on that second slot.
+    It is ordered exactly like an unpaired transform side: after its
+    front's copies when grouped, right after its own front copy under
+    copy_order, and wherever its face-1 item sits under face_order. Off,
+    a Back Card rides on its front's Reverse, as it always has. A Back
+    Card with no image is never promoted: its front prints alone, with
+    nothing on its Reverse.
     """
     pairs = _pairable_faces(units) if pair_back_faces else {}
     consumed_backs = {id(back) for _fronts, backs in pairs.values() for back in backs}
@@ -1701,17 +1717,24 @@ def build_print_slots(
     # come from one face group), so any of them names the Back Face.
     back_face_by_id = {sid: backs[0].best for sid, (_fronts, backs) in pairs.items()}
 
-    def slot_for(unit: PrintUnit) -> PrintSlot:
+    def slots_for(unit: PrintUnit) -> tuple[PrintSlot, PrintSlot | None]:
+        """A unit's card, and its Back Card as a card of its own when
+        that is how it prints."""
+        if promote_back_cards and unit.back_face is not None:
+            return PrintSlot(front=unit.best), PrintSlot(front=unit.back_face)
         # Only a face-0 unit survives for a paired id (its face-1 units
         # were all consumed above), so this is None for everything else.
         reverse = back_face_by_id.get(unit.best.scryfall_id) if unit.best.scryfall_id else None
-        # A Back Card wins over the transform side, pairing on or off.
+        # A Back Card wins over the transform side.
         reverse = unit.back_face or reverse
-        return PrintSlot(
-            front=unit.best,
-            reverse=reverse,
-            back_mode=unit.back_mode,
-            back_hash=unit.back_hash,
+        return (
+            PrintSlot(
+                front=unit.best,
+                reverse=reverse,
+                back_mode=unit.back_mode,
+                back_hash=unit.back_hash,
+            ),
+            None,
         )
 
     surviving = [unit for unit in units if id(unit) not in consumed_backs]
@@ -1725,7 +1748,10 @@ def build_print_slots(
     if order is None:
         slots: list[PrintSlot] = []
         for unit in surviving:
-            slots.extend([slot_for(unit)] * unit.quantity)
+            slot, back_card = slots_for(unit)
+            slots.extend([slot] * unit.quantity)
+            if back_card is not None:
+                slots.extend([back_card] * unit.quantity)
         return slots
 
     size = max(i for i, _face in order) + 1
@@ -1739,17 +1765,22 @@ def build_print_slots(
     # Per (entry, face item): the units it feeds, front face first, each with
     # how many slots it contributes per copy of that entry (normally one; two
     # for an entry printing one custom on both faces of a DFC). An entry not
-    # in `split` feeds every face from its face-0 item.
+    # in `split` feeds every face from its face-0 item. A Back Card printing
+    # as a card of its own is fed like a transform side.
     feeds: dict[tuple[int, int], list[tuple[PrintSlot, int, int]]] = {}
     for _order, unit in sorted(
         enumerate(surviving), key=lambda pair: (pair[1].best.face_index or 0, pair[0])
     ):
-        slot = slot_for(unit)
+        slot, back_card = slots_for(unit)
         for i, qty in unit.entry_qty:
             if i < size and copies_of[i] > 0:
                 face = 1 if i in split and unit.best.face_index == 1 else 0
                 per_copy, extra = divmod(qty, copies_of[i])
                 feeds.setdefault((i, face), []).append((slot, per_copy, extra))
+                if back_card is not None:
+                    feeds.setdefault((i, 1 if i in split else 0), []).append(
+                        (back_card, per_copy, extra)
+                    )
     seen: dict[tuple[int, int], int] = {}
     slots = []
     for item in order:

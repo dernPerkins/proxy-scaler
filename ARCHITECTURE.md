@@ -424,6 +424,13 @@ but not downloaded, when the Reverse prints nothing rather than the
 Scryfall face). A Back Card with no image is reported
 missing by its own name and never falls back to a Back Image. Imports
 never merge into a row that has one: the back is part of a card's identity.
+A Back Card follows the transform-side setting
+([ADR-0012](./docs/adr/0012-a-back-card-follows-the-transform-side-setting.md)):
+with back printing on and pairing off, `build_print_slots(promote_back_cards=True)`
+emits it as a slot of its own after its front, both taking the project's
+back, ordered by the entry's face-1 `face_order` items; the Grid draws it
+as the card's transform tile. The ZIP export does the same wherever it
+ships a transform side as its own card.
 
 ### HTTP (generation server — `proxy_scaler/api/`)
 

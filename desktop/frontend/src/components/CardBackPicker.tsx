@@ -145,9 +145,13 @@ const backCardDetail = (back: ScryfallFaceSource) =>
 export default function CardBackPicker({
   card,
   transformOnBack,
+  backCardOnItsOwn = false,
   onOpenPicker,
 }: {
   card: CardRow;
+  /** This card's Back Card is printing as a card of its own (the PDF tab
+   *  is not pairing transform sides), not on this card's back. */
+  backCardOnItsOwn?: boolean;
   /** This card's transform side is what prints on its back (a generated
    *  double-faced card while the PDF tab pairs faces) — the per-card
    *  choice is saved but has nowhere to land. */
@@ -169,7 +173,9 @@ export default function CardBackPicker({
   const title = (() => {
     switch (resolved.kind) {
       case "card":
-        return `Back: ${resolved.back.printed_name ?? resolved.back.name} (this card only)`;
+        return backCardOnItsOwn
+          ? `Back Card: ${resolved.back.printed_name ?? resolved.back.name} — prints as a card of its own. Turn on “print a double-faced card's transform side on its own back” on the PDF tab to print it on this card's back.`
+          : `Back: ${resolved.back.printed_name ?? resolved.back.name} (this card only)`;
       case "locked":
         return "Back: this card's transform side. Turn off “print a double-faced card's transform side on its own back” on the PDF tab to use a back image.";
       case "blank":

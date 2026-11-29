@@ -413,7 +413,8 @@ export default function ExportPage() {
                 : settings.export_reverse_fill === "blank"
                   ? "Each face is its own card with a blank back (unless the card chose one)."
                   : "Each face is its own card, and both get the back image."}{" "}
-              The plain ZIP always ships every face once.
+              A Back Card follows the same rule. The plain ZIP always ships every face, and
+              every Back Card, once.
             </p>
           </div>
 

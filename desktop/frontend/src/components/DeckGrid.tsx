@@ -543,6 +543,10 @@ function SortableCell(props: {
   // Read off the tiles drawn, not this card's faces: a printing being
   // downloaded shows as one placeholder face until it lands.
   const splitDfc = isTransform || split;
+  // A Back Card printing as a card of its own (docs/adr/0012): its tile is
+  // this card's transform tile, and both tiles flip to the back any other
+  // card would take.
+  const backCardOnItsOwn = splitDfc && card.back_mode === "card" && card.back_card != null;
   // The tile paints the image it would actually print: the FRONT face's variant
   // at the selected model and the highest selected DPI, through the gallery thumb
   // endpoint like every other upscale thumb. When that badge is grey — nothing
@@ -567,7 +571,9 @@ function SortableCell(props: {
       : undefined;
   const paintedBackUrl =
     paintedBack?.galleryItemId != null ? generationApi.imageUrl(paintedBack.galleryItemId, "thumb") : null;
-  const frontTile = isTransform ? (
+  const frontTile = isTransform && backCardOnItsOwn ? (
+    <BackSide card={card} />
+  ) : isTransform ? (
     <DeckTile
       card={card}
       library={p.library}
@@ -645,7 +651,13 @@ function SortableCell(props: {
         onClick={(e) => {
           if ((e.target as HTMLElement).closest("button")) return;
           if (custom || p.serverUnavailable) return;
-          a.openPrintingWith(isTransform ? transformPickerRequest(card) : pickerRequestFor(card));
+          a.openPrintingWith(
+            isTransform && backCardOnItsOwn
+              ? { source: "scryfall", face: 0, side: "back" }
+              : isTransform
+                ? transformPickerRequest(card)
+                : pickerRequestFor(card),
+          );
         }}
       >
         <span className={`deck-flip${flipped ? " is-flipped" : ""}`}>
@@ -666,7 +678,7 @@ function SortableCell(props: {
                     onFaceMissing={dfcKnown ? undefined : () => setNoBackFace(true)}
                   />
                 ) : (
-                  <BackSide card={card} />
+                  <BackSide card={card} projectBack={backCardOnItsOwn} />
                 )}
               </span>
             )}
@@ -730,6 +742,7 @@ function SortableCell(props: {
             <CardBackPicker
               card={card}
               transformOnBack={transformOnBack}
+              backCardOnItsOwn={backCardOnItsOwn}
               onOpenPicker={
                 card.scryfall_id != null && card.custom_image_id == null && !p.serverUnavailable
                   ? () => a.openPrintingWith({ source: "scryfall", face: 0, side: "back" })
@@ -1004,11 +1017,18 @@ function tileArt(card: CardRow, face = 0): TileArt {
  *  resolved exactly as the Back swatch resolves it (this card's own back,
  *  the universal back, or blank). A paired double-faced card flips to its
  *  other face instead; one whose transform side has a tile of its own
- *  flips both tiles to this. */
-function BackSide({ card }: { card: CardRow }) {
+ *  flips both tiles to this. `projectBack` is a card whose Back Card
+ *  prints as a card of its own: the choice went to that card, so this
+ *  Reverse takes what the project gives it. */
+function BackSide({ card, projectBack = false }: { card: CardRow; projectBack?: boolean }) {
   const { settings } = useProject();
   const library = useBackLibrary();
-  const r = resolveBack(card, library.data, settings.back_image_id ?? null, false);
+  const r = resolveBack(
+    projectBack ? { ...card, back_mode: "inherit" } : card,
+    library.data,
+    settings.back_image_id ?? null,
+    false,
+  );
   const back = r.kind === "image" ? r.back : r.kind === "universal" ? r.back : undefined;
   const thumb = useBackThumb(back?.id);
   const cardThumb = useBackCardThumb(r.kind === "card" ? r.back : null, card.back_art);

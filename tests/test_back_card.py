@@ -1,7 +1,8 @@
 """Back Card (docs/adr/0011): one face of a different card printed on an
 entry's Reverse. Unlike a face override it keeps its own identity: it is
 fetched and reported under its own name, never counts as a card, and
-rides on the front's print slot."""
+rides on the front's print slot — or, while transform sides print as
+cards of their own, prints as one right after its front (docs/adr/0012)."""
 
 from __future__ import annotations
 
@@ -210,6 +211,101 @@ def test_the_back_card_rides_on_the_front_and_adds_no_card() -> None:
         assert not reverse_is_blank(slots[0], ReverseFill.BLANK)
 
 
+# --- as a card of its own (docs/adr/0012) --------------------------------------
+
+
+def _names(slots) -> list[str]:
+    return [s.front.card_name for s in slots]
+
+
+def test_a_promoted_back_card_prints_as_its_own_card_after_its_front() -> None:
+    gallery = [_elves_face(), _treasure_face()]
+    units, missing, _ = match_quantities([_elves(_treasure_back(), quantity=2)], gallery)
+    assert missing == []
+    slots = build_print_slots(units, pair_back_faces=False, promote_back_cards=True)
+    assert _names(slots) == ["Llanowar Elves", "Llanowar Elves", "Treasure", "Treasure"]
+    # Both cards take the back any other card would: the "card" choice is
+    # spent on the second slot.
+    from proxy_scaler.pdf_layout import BackSource
+
+    backs = {"default": BackSource(Path("/b/default.png"))}
+    for slot in slots:
+        assert slot.reverse is None and slot.back_mode == "inherit"
+        path, face, back = resolve_reverse(slot, backs, "default", ReverseFill.BACK_IMAGE)
+        assert path == Path("/b/default.png") and face is None and back is backs["default"]
+        assert reverse_is_blank(slot, ReverseFill.BLANK)
+
+
+def test_promotion_leaves_other_cards_backs_alone() -> None:
+    gallery = [_elves_face(), _treasure_face()]
+    entries = [
+        _elves(_treasure_back()),
+        DeckEntry(
+            quantity=1, name="Llanowar Elves", set_code="m19", collector_number="314",
+            scryfall_id=ELVES_ID, back_mode="image", back_hash="b" * 64,
+        ),
+    ]
+    units, _, _ = match_quantities(entries, gallery)
+    slots = build_print_slots(units, pair_back_faces=False, promote_back_cards=True)
+    assert [(s.front.card_name, s.back_mode) for s in slots] == [
+        ("Llanowar Elves", "inherit"),
+        ("Treasure", "inherit"),
+        ("Llanowar Elves", "image"),
+    ]
+
+
+def test_a_promoted_back_card_follows_its_own_copy_under_copy_order() -> None:
+    gallery = [_elves_face(), _treasure_face()]
+    entries = [_elves(_treasure_back(), quantity=2), _elves()]
+    units, _, _ = match_quantities(entries, gallery)
+    slots = build_print_slots(
+        units, pair_back_faces=False, copy_order=[0, 1, 0], promote_back_cards=True
+    )
+    assert _names(slots) == [
+        "Llanowar Elves", "Treasure", "Llanowar Elves", "Llanowar Elves", "Treasure",
+    ]
+
+
+def test_face_order_places_a_promoted_back_card() -> None:
+    gallery = [_elves_face(), _treasure_face()]
+    entries = [_elves(_treasure_back(), quantity=2), _elves()]
+    units, _, _ = match_quantities(entries, gallery)
+    face_order = [(0, 1), (0, 0), (1, 0), (0, 0), (0, 1)]
+    promoted = build_print_slots(
+        units, pair_back_faces=False, face_order=face_order, promote_back_cards=True
+    )
+    assert _names(promoted) == [
+        "Treasure", "Llanowar Elves", "Llanowar Elves", "Llanowar Elves", "Treasure",
+    ]
+    # On its front's Reverse, the same items emit nothing.
+    riding = build_print_slots(units, pair_back_faces=True, face_order=face_order)
+    assert _names(riding) == ["Llanowar Elves"] * 3
+    assert [s.reverse.card_name if s.reverse else None for s in riding] == [
+        "Treasure", None, "Treasure",
+    ]
+
+
+def test_a_back_card_with_no_image_is_not_promoted() -> None:
+    units, missing, _ = match_quantities([_elves(_treasure_back())], [_elves_face()])
+    assert missing == ["Treasure"]
+    (slot,) = build_print_slots(units, pair_back_faces=False, promote_back_cards=True)
+    assert slot.front.card_name == "Llanowar Elves"
+    # Still nothing there, rather than the Selected Back.
+    assert resolve_reverse(slot, {}, "default", ReverseFill.BACK_IMAGE) == (None, None, None)
+
+
+def test_the_default_zip_ships_a_promoted_back_card_as_a_front() -> None:
+    from proxy_scaler.api.routers.export import _default_backs
+    from proxy_scaler.pdf_layout import BackSource
+
+    gallery = [_elves_face(), _treasure_face()]
+    units, _, _ = match_quantities([_elves(_treasure_back(), quantity=2)], gallery)
+    slots = build_print_slots(units, pair_back_faces=False, promote_back_cards=True)
+    backs = {"default": BackSource(Path("/b/default.png"))}
+    shipped = _default_backs(slots, backs, "default", ReverseFill.BACK_IMAGE)
+    assert [path for path, _face, _back in shipped] == [Path("/b/default.png")]
+
+
 def test_lines_with_different_backs_stay_apart() -> None:
     clue = BackCard(CLUE_ID, 0, "Clue")
     gallery = [_elves_face(), _treasure_face(), _face(CLUE_ID, "Clue", "tm19", "2")]
@@ -371,6 +467,23 @@ def test_a_back_card_replaces_a_double_faced_cards_own_back(pair: bool) -> None:
     assert len(slots) == 2
     assert all(s.reverse is unit.back_face for s in slots)
     assert unit.back_face is not None and unit.back_face.card_name == "Treasure"
+
+
+def test_a_promoted_back_card_stands_in_for_the_transform_side() -> None:
+    units, _, _ = match_quantities([_delver(_treasure_back(), quantity=2)], _delver_gallery())
+    slots = build_print_slots(units, pair_back_faces=False, promote_back_cards=True)
+    # Two cards per copy, as for any unpaired double-faced card, the real
+    # transform side still gone.
+    assert [s.front.face_name for s in slots] == [
+        "Delver of Secrets", "Delver of Secrets", "Treasure", "Treasure",
+    ]
+    face_order = [(0, 0), (0, 1), (0, 0), (0, 1)]
+    ordered = build_print_slots(
+        units, pair_back_faces=False, face_order=face_order, promote_back_cards=True
+    )
+    assert [s.front.face_name for s in ordered] == [
+        "Delver of Secrets", "Treasure", "Delver of Secrets", "Treasure",
+    ]
 
 
 def test_a_double_faced_card_without_a_back_card_keeps_its_back() -> None:

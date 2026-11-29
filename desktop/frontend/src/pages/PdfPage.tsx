@@ -489,7 +489,9 @@ export default function PdfPage() {
   const dfcSlotHint =
     layout.back_printing && layout.back_faces_as_reverse
       ? "a double-faced card uses 1 slot, with its transform side on the back"
-      : "a double-faced card uses 2 slots";
+      : layout.back_printing
+        ? "a double-faced card, or a card with a Back Card, uses 2 slots"
+        : "a double-faced card uses 2 slots";
   const leftoverSlots = previewQuery.data
     ? cardsPerPage * previewQuery.data.page_count - previewQuery.data.units
     : 0;
@@ -935,7 +937,10 @@ export default function PdfPage() {
                         ? "A double-faced card is one printed card with both faces on it."
                         : layout.reverse_fill === "blank"
                           ? "Each face prints as its own card — so with blank backs, every back page comes out empty."
-                          : "Each face prints as its own card, and both get the back image."}
+                          : "Each face prints as its own card, and both get the back image."}{" "}
+                      {layout.back_faces_as_reverse
+                        ? "A Back Card prints on its card's back the same way."
+                        : "A Back Card prints as its own card too."}
                     </p>
 
                     <label className="field">

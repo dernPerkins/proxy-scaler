@@ -354,6 +354,9 @@ def _prepare(body: PdfLayoutIn) -> PreparedRender:
         pair_back_faces=body.back_printing and body.back_faces_as_reverse,
         copy_order=checked_copy_order(body.copy_order, entries),
         face_order=checked_face_order(body.face_order, entries),
+        # A Back Card follows the same setting, but only while backs print
+        # at all: with back printing off it is not printed (docs/adr/0012).
+        promote_back_cards=body.back_printing and not body.back_faces_as_reverse,
     )
     pages = paginate(slots, layout.cards_per_page)
 

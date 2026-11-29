@@ -149,8 +149,15 @@ def _prepare_slots(
     face_order = checked_face_order(body.face_order, entries)
     seen: set[str] = set()
     default_slots: list[PrintSlot] = []
+    # Wherever a transform side ships as a card of its own, so does a Back
+    # Card (docs/adr/0012): always in the default format, and in the paired
+    # one while back_faces_as_reverse is off.
     unpaired_slots = build_print_slots(
-        units, pair_back_faces=False, copy_order=copy_order, face_order=face_order
+        units,
+        pair_back_faces=False,
+        copy_order=copy_order,
+        face_order=face_order,
+        promote_back_cards=True,
     )
     for slot in unpaired_slots:
         key = str(slot.front.out_path)
@@ -164,6 +171,7 @@ def _prepare_slots(
         pair_back_faces=body.back_faces_as_reverse,
         copy_order=copy_order,
         face_order=face_order,
+        promote_back_cards=not body.back_faces_as_reverse,
     )
     return default_slots, paired_slots, missing, missing_at_dpi, unpaired_slots
 

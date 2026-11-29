@@ -37,7 +37,7 @@ _Avoid:_ back face (confusable with Back Image and Back Card).
 A replacement image for a Face the card's own Printing has: another Printing of the same card, MPC Fill art, or a Custom Image. The card keeps its identity; only that face's pixels change (ADR 0006).
 
 **Reverse**
-The physical back of a printed Copy, whatever ends up on it. Resolved in this order: Back Card, Transform Side, blank, Back Image, Selected Back.
+The physical back of a printed Copy, whatever ends up on it. Resolved in this order: Back Card, Transform Side, blank, Back Image, Selected Back. A Back Card or Transform Side printing as a card of its own is not on a Reverse, and claims none.
 
 ## Backs
 
@@ -48,7 +48,7 @@ A reusable card back in the app-wide Back Library, identified by content hash. I
 The Back Image a project uses for every Reverse that nothing else claims. Shown as "Universal" under Backs in the art picker.
 
 **Back Card**
-A single face of a different card, chosen to print on a Project Card's Reverse: a Printing (often a token), MPC Fill art, or a Custom Image. It keeps its own identity and name in downloads, upscaling and reports, but it is not a card in the deck: it adds nothing to counts and is not linked to any other row (ADR 0011).
+A single face of a different card, chosen to print on a Project Card's Reverse: a Printing (often a token), MPC Fill art, or a Custom Image. It keeps its own identity and name in downloads, upscaling and reports, but it is not a card in the deck: it adds nothing to counts and is not linked to any other row (ADR 0011). It follows the Transform Side's pairing setting: with back printing on and pairing off it prints as a card of its own after its front, and both take the project's back (ADR 0012).
 _Avoid:_ second front, paired card, back face.
 
 ## Relationships
@@ -56,3 +56,4 @@ _Avoid:_ second front, paired card, back face.
 - A Project Card has one front identity and at most one Back Card.
 - Face Art changes what a real Face looks like. A Back Card puts a different card on the Reverse. A Back Image puts a card back there.
 - A Back Card on a double-faced Project Card replaces its Transform Side in print until reset.
+- A Back Card is a user-defined Transform Side for print layout: one setting decides whether either rides on the Reverse or prints as its own card. With back printing off, only a real Transform Side still prints.
