@@ -88,3 +88,22 @@ export function fillFrameWith(trim: PctRect) {
   };
 }
 
+/** The inline style that shows an image as cut inside a card-shaped,
+ *  `position: relative; overflow: hidden` frame: its declared bleed cropped
+ *  off, as the Customs and Backs tabs show it. Undefined for an image with
+ *  no bleed (or none known), which draws as it always has. */
+export function bleedTrimStyle(
+  image:
+    | { width: number; height: number; includes_bleed: boolean; bleed_mm: number | null }
+    | null
+    | undefined,
+) {
+  if (!image?.includes_bleed || !image.bleed_mm || image.bleed_mm <= 0) return undefined;
+  return {
+    display: "block",
+    position: "absolute",
+    maxWidth: "none",
+    objectFit: "fill",
+    ...fillFrameWith(trimGeometry({ w: image.width, h: image.height }, image.bleed_mm).trim),
+  } as const;
+}

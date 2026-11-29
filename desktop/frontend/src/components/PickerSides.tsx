@@ -12,7 +12,8 @@
 // Everything here stages through the deck walk like a printing pick and is
 // applied on Confirm. Chosen from a prototype
 // (.scratch/back-card-picker-prototype/).
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { bleedTrimStyle } from "../cardTrim";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { generationApi } from "../api/generation";
 import {
@@ -21,7 +22,7 @@ import {
   type CardRow,
   type ScryfallFaceSource,
 } from "../api/project";
-import type { BackMode, CardSearchHit, CardVariant, CustomImage, ImageOrigin } from "../api/types";
+import type { BackImage, BackMode, CardSearchHit, CardVariant, CustomImage, ImageOrigin } from "../api/types";
 import { useBackLibrary } from "../cardBacks";
 import { useProject } from "../context/ProjectContext";
 import { ACCEPTED_IMAGE_TYPES, readPickedImage } from "../imageUpload";
@@ -355,6 +356,8 @@ function ImgTile(props: {
   active: boolean;
   blank?: boolean;
   title?: string;
+  /** Crops the image's bleed off (cardTrim.ts::bleedTrimStyle). */
+  trim?: CSSProperties;
   onSelect: () => void;
   onPick?: () => void;
 }) {
@@ -373,8 +376,13 @@ function ImgTile(props: {
         onClick={props.onSelect}
         onDoubleClick={props.onPick}
       >
-        <span className={`printing-tile-frame${props.blank ? " picker-blank-frame" : ""}`}>
-          {props.src && <img src={props.src} alt="" loading="lazy" draggable={false} />}
+        <span
+          className={`printing-tile-frame${props.blank ? " picker-blank-frame" : ""}`}
+          style={props.trim ? { position: "relative" } : undefined}
+        >
+          {props.src && (
+            <img src={props.src} alt="" loading="lazy" draggable={false} style={props.trim} />
+          )}
         </span>
         <span className="printing-tile-label">{props.label}</span>
       </button>
@@ -390,6 +398,8 @@ function ImagePreview(props: {
   src: string | null | undefined;
   name: string;
   meta: string;
+  /** Crops the image's bleed off (cardTrim.ts::bleedTrimStyle). */
+  trim?: CSSProperties;
   cta: { label: string; onClick: () => void; disabled?: boolean };
 }) {
   return (
@@ -398,7 +408,9 @@ function ImagePreview(props: {
         <div className="printing-preview-wash" style={{ backgroundImage: `url("${props.src}")` }} />
       )}
       <div className="printing-preview-stage">
-        <div className="printing-preview-frame">{props.src && <img src={props.src} alt="" />}</div>
+        <div className="printing-preview-frame">
+          {props.src && <img src={props.src} alt="" style={props.trim} />}
+        </div>
       </div>
       <div className="printing-preview-scrim">
         <h3 className="printing-preview-name">{props.name}</h3>
@@ -449,6 +461,21 @@ function BackPreview(props: {
     staleTime: Infinity,
   });
   const cardThumb = useBackCardThumb(isCard ? back.back_card : null, back.back_art);
+  // Whatever is shown, cut as it prints: a Back Image's own bleed, or that
+  // of the Custom Image a Back Card prints.
+  const backLibrary = useBackLibrary();
+  const customs = useQuery({
+    queryKey: ["custom-images"],
+    queryFn: () => projectApi.listCustomImages(),
+  });
+  const artId = isCard ? (back.back_art?.custom_image_id ?? null) : null;
+  const trim = bleedTrimStyle(
+    artId != null
+      ? customs.data?.find((i) => i.id === artId)
+      : imageId != null
+        ? backLibrary.data?.find((b) => b.id === imageId)
+        : null,
+  );
   const realThumb =
     showsReal && origin && card.scryfall_id
       ? generationApi.cardThumbUrl(card.scryfall_id, 1, origin)
@@ -458,24 +485,25 @@ function BackPreview(props: {
       src={cardThumb ?? realThumb ?? full.data ?? image.data}
       name={isCard || showsReal ? name : `${name} Back`}
       meta={`On the back of ${card.name}`}
+      trim={trim}
       cta={{ label: "Confirm", onClick: props.onConfirm }}
     />
   );
 }
 
 function LibraryBackTile(props: {
-  id: number;
-  label: string;
+  back: BackImage;
   active: boolean;
   onSelect: () => void;
   onPick: () => void;
 }) {
-  const thumb = useBackThumb(props.id);
+  const thumb = useBackThumb(props.back.id);
   return (
     <ImgTile
       src={thumb.data}
-      label={props.label}
-      title={props.label}
+      label={props.back.label}
+      title={props.back.label}
+      trim={bleedTrimStyle(props.back)}
       active={props.active}
       onSelect={props.onSelect}
       onPick={props.onPick}
@@ -591,8 +619,7 @@ function BacksGrid(props: {
         {(library.data ?? []).map((b) => (
           <LibraryBackTile
             key={b.id}
-            id={b.id}
-            label={b.label}
+            back={b}
             active={back.back_mode === "image" && back.back_image_id === b.id}
             onSelect={() => props.onSelect("image", b.id)}
             onPick={() => props.onPick("image", b.id)}
@@ -620,6 +647,7 @@ function CustomTile(props: {
       src={thumb.data}
       label={props.image.label}
       title={props.image.label}
+      trim={bleedTrimStyle(props.image)}
       active={props.active}
       onSelect={props.onSelect}
       onPick={props.onPick}
@@ -710,6 +738,7 @@ function CustomPreview(props: {
       src={image ? (full.data ?? thumb.data) : null}
       name={image?.label ?? props.fallbackName}
       meta={image ? `${image.width} × ${image.height} px` : "Choose a Custom Image"}
+      trim={bleedTrimStyle(image)}
       cta={{
         label: "Use This Image",
         disabled: image == null,

@@ -123,7 +123,7 @@ import {
 } from "../config";
 import { coverageFor, hasImages, type CardCoverage, type Cover, type DisplayFace } from "../cardCoverage";
 import type { DeckCopy } from "../deckEntries";
-import { fillFrameWith, isAlphaPrinting, trimGeometry } from "../cardTrim";
+import { bleedTrimStyle, fillFrameWith, isAlphaPrinting, trimGeometry } from "../cardTrim";
 import { useImageCacheSetting } from "../imageOrigin";
 import CardBackPicker, {
   resolve as resolveBack,
@@ -572,7 +572,7 @@ function SortableCell(props: {
   const paintedBackUrl =
     paintedBack?.galleryItemId != null ? generationApi.imageUrl(paintedBack.galleryItemId, "thumb") : null;
   const frontTile = isTransform && backCardOnItsOwn ? (
-    <BackSide card={card} />
+    <BackSide card={card} customs={p.library} />
   ) : isTransform ? (
     <DeckTile
       card={card}
@@ -678,7 +678,7 @@ function SortableCell(props: {
                     onFaceMissing={dfcKnown ? undefined : () => setNoBackFace(true)}
                   />
                 ) : (
-                  <BackSide card={card} projectBack={backCardOnItsOwn} />
+                  <BackSide card={card} customs={p.library} projectBack={backCardOnItsOwn} />
                 )}
               </span>
             )}
@@ -1020,7 +1020,16 @@ function tileArt(card: CardRow, face = 0): TileArt {
  *  flips both tiles to this. `projectBack` is a card whose Back Card
  *  prints as a card of its own: the choice went to that card, so this
  *  Reverse takes what the project gives it. */
-function BackSide({ card, projectBack = false }: { card: CardRow; projectBack?: boolean }) {
+function BackSide({
+  card,
+  customs,
+  projectBack = false,
+}: {
+  card: CardRow;
+  /** The Custom Image library, for the bleed of a Back Card's art. */
+  customs: ReadonlyMap<number, CustomImage>;
+  projectBack?: boolean;
+}) {
   const { settings } = useProject();
   const library = useBackLibrary();
   const r = resolveBack(
@@ -1032,6 +1041,9 @@ function BackSide({ card, projectBack = false }: { card: CardRow; projectBack?: 
   const back = r.kind === "image" ? r.back : r.kind === "universal" ? r.back : undefined;
   const thumb = useBackThumb(back?.id);
   const cardThumb = useBackCardThumb(r.kind === "card" ? r.back : null, card.back_art);
+  // A Back Card printing art that carries bleed shows as cut, like a front.
+  const artId = r.kind === "card" ? (card.back_art?.custom_image_id ?? null) : null;
+  const cardTrimmed = bleedTrimStyle(artId != null ? customs.get(artId) : null);
   const trimmed =
     back?.includes_bleed && back.bleed_mm > 0
       ? fillFrameWith(trimGeometry({ w: back.width, h: back.height }, back.bleed_mm).trim)
@@ -1041,7 +1053,7 @@ function BackSide({ card, projectBack = false }: { card: CardRow; projectBack?: 
       <span className="deck-tile-frame">
         {r.kind === "card" ? (
           cardThumb ? (
-            <img src={cardThumb} alt={r.back.name} draggable={false} />
+            <img src={cardThumb} alt={r.back.name} draggable={false} style={cardTrimmed} />
           ) : (
             <span className="deck-tile-placeholder">
               <span className="deck-tile-placeholder-name">{r.back.name}</span>
