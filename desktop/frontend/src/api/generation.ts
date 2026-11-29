@@ -5,6 +5,7 @@
 // project.ts), never a server-side project id — see ARCHITECTURE.md.
 import { getApiBaseUrl, waitForServerReady } from "../config";
 import { registerShortLabels } from "../constants";
+import type { CardSortData } from "./project";
 import type {
   MpcCatalogCheck,
   MpcCatalogImportStatus,
@@ -463,7 +464,13 @@ export const generationApi = {
   // scryfall_id -> rarity for a deck's pinned printings; ids the corpus
   // lacks (or holds no rarity for) are absent. Same server floor.
   cardRarities: (ids: string[]) =>
-    request<{ rarities: Record<string, string>; flavor_names?: Record<string, string> }>(
+    request<{
+      rarities: Record<string, string>;
+      flavor_names?: Record<string, string>;
+      // What the Type, Mana Value and Color sorts read. Absent from older
+      // servers.
+      sort_data?: Record<string, CardSortData>;
+    }>(
       "/api/cards/rarities",
       {
         method: "POST",

@@ -1237,8 +1237,7 @@ def match_quantities(
 
     Units come back ordered by the first entry each face-group matched —
     the caller's `entries` order is authoritative for print/export order
-    (the client sends entries pre-sorted by its shared sort control, and
-    "(none)" there is the decklist's own order). Two face-groups matching
+    (the client sends entries pre-sorted by its shared sort control). Two face-groups matching
     the same entry (a DFC's front and back faces) keep their relative
     gallery order, with lower face_index first, so a front never trails
     its own back.
@@ -1596,7 +1595,7 @@ def checked_copy_order(
 
     `copy_order` names one entry index per printed copy, in the order the
     copies should print: entries [A x2, B x1] with [0, 1, 0] print A, B, A
-    (the Decklist's Custom sort, see docs/adr/0009). It is only honoured
+    (the Decklist's Manual sort, see docs/adr/0009). It is only honoured
     when every index is in range and each entry appears exactly
     `quantity` times; anything else — a stale order racing a quantity
     change, an older client — returns None, and the run prints grouped,

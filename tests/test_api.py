@@ -406,6 +406,17 @@ def test_resolve_carries_the_printings_rarity(client: TestClient, monkeypatch) -
     assert resp.json()["resolved"][0]["faces"][0]["rarity"] == "uncommon"
 
 
+def test_resolve_carries_the_cards_sort_data(client: TestClient, monkeypatch) -> None:
+    card = {**SOL_RING_CARD, "type_line": "Artifact", "cmc": 1.0, "colors": []}
+    monkeypatch.setattr(
+        ScryfallClient, "resolve_many", lambda self, entries: [(card, [])] * len(entries)
+    )
+    face = client.post("/api/resolve", json={"entries": [_sol_ring_entry()]}).json()[
+        "resolved"
+    ][0]["faces"][0]
+    assert (face["type_line"], face["mana_value"], face["colors"]) == ("Artifact", 1.0, "")
+
+
 def test_resolve_rarity_is_null_when_unknown(client: TestClient) -> None:
     resp = client.post("/api/resolve", json={"entries": [_sol_ring_entry()]})
     assert resp.json()["resolved"][0]["faces"][0]["rarity"] is None
@@ -1857,12 +1868,24 @@ def test_card_rarities_maps_known_ids(client: TestClient) -> None:
     _seed_card_db(rarity="common")
     resp = client.post("/api/cards/rarities", json={"ids": ["bolt-lea", "nope"]})
     assert resp.status_code == 200
-    assert resp.json() == {"rarities": {"bolt-lea": "common"}, "flavor_names": {}}
+    assert resp.json() == {
+        "rarities": {"bolt-lea": "common"},
+        "flavor_names": {},
+        "sort_data": {},
+    }
 
 
 def test_card_rarities_without_corpus_is_empty(client: TestClient) -> None:
     resp = client.post("/api/cards/rarities", json={"ids": ["bolt-lea"]})
-    assert resp.json() == {"rarities": {}, "flavor_names": {}}
+    assert resp.json() == {"rarities": {}, "flavor_names": {}, "sort_data": {}}
+
+
+def test_card_rarities_carries_sort_data(client: TestClient) -> None:
+    _seed_card_db(type_line="Instant", cmc=1.0, colors=["R"])
+    resp = client.post("/api/cards/rarities", json={"ids": ["bolt-lea", "nope"]})
+    assert resp.json()["sort_data"] == {
+        "bolt-lea": {"type_line": "Instant", "mana_value": 1.0, "colors": "R"}
+    }
 
 
 def test_flavor_names_reach_variants_and_the_backfill(client: TestClient) -> None:

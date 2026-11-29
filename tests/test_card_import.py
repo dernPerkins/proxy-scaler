@@ -141,6 +141,49 @@ def test_prune_card_keeps_flavor_names() -> None:
     assert dfc["card_faces"][0]["flavor_name"] == "Alias A"
 
 
+def test_prune_card_keeps_sort_fields() -> None:
+    pruned = card_import.prune_card(_bulk_card(type_line="Instant", cmc=1.0, colors=["R"]))
+    assert (pruned["type_line"], pruned["cmc"], pruned["colors"]) == ("Instant", 1.0, ["R"])
+    dfc = card_import.prune_card(
+        _bulk_card(
+            card_faces=[
+                {"name": "A", "type_line": "Creature — Human", "colors": ["U"]},
+                {"name": "B", "type_line": "Creature — Insect", "colors": ["U"]},
+            ]
+        )
+    )
+    assert dfc["card_faces"][0]["type_line"] == "Creature — Human"
+    assert dfc["card_faces"][0]["colors"] == ["U"]
+
+
+def test_card_sort_data_reads_the_front_face() -> None:
+    from proxy_scaler.scryfall import card_sort_data
+
+    assert card_sort_data({"name": "X"}) is None
+    assert card_sort_data({"type_line": "Artifact", "cmc": 1, "colors": []}) == {
+        "type_line": "Artifact",
+        "mana_value": 1.0,
+        "colors": "",
+    }
+    # Colors come out in WUBRG order whatever order Scryfall lists them in.
+    assert card_sort_data({"type_line": "Creature", "cmc": 2.0, "colors": ["G", "W"]})[
+        "colors"
+    ] == "WG"
+    dfc = {
+        "type_line": "Creature — Human Wizard // Creature — Human Insect",
+        "cmc": 1.0,
+        "card_faces": [
+            {"type_line": "Creature — Human Wizard", "colors": ["U"]},
+            {"type_line": "Creature — Human Insect", "colors": ["U"]},
+        ],
+    }
+    assert card_sort_data(dfc) == {
+        "type_line": "Creature — Human Wizard",
+        "mana_value": 1.0,
+        "colors": "U",
+    }
+
+
 def test_card_flavor_name_composes_faces() -> None:
     from proxy_scaler.scryfall import card_flavor_name
 

@@ -311,6 +311,7 @@ def card_rarities(body: CardRaritiesIn) -> CardRaritiesOut:
         return CardRaritiesOut(
             rarities=carddb.rarities_by_id(conn, body.ids),
             flavor_names=carddb.flavor_names_by_id(conn, body.ids),
+            sort_data=carddb.sort_data_by_id(conn, body.ids),
         )
     finally:
         conn.close()

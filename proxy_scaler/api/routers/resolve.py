@@ -13,7 +13,7 @@ from proxy_scaler.api.schemas import (
 from proxy_scaler.api.deps import get_card_db_path
 from proxy_scaler.card_lookup import CardResolver
 from proxy_scaler.decklist import DeckEntry
-from proxy_scaler.scryfall import ScryfallError, expand_faces
+from proxy_scaler.scryfall import ScryfallError, card_sort_data, expand_faces
 
 router = APIRouter(prefix="/api", tags=["resolve"])
 
@@ -78,6 +78,7 @@ def resolve(body: ResolveIn) -> ResolveOut:
                         printed_name=f.printed_name,
                         flavor_name=f.flavor_name,
                         rarity=card.get("rarity"),
+                        **(card_sort_data(card) or {}),
                     )
                     for f in faces
                 ],

@@ -149,6 +149,12 @@ export interface ResolvedFace {
   // The printing's rarity, stored with the pinned card. Absent from older
   // servers; null for a corpus imported before rarity was kept.
   rarity?: string | null;
+  // What the Type, Mana Value and Color sorts read, off the card's front
+  // face (see CardRow). Absent from older servers; null for a corpus
+  // imported before they were kept.
+  type_line?: string | null;
+  mana_value?: number | null;
+  colors?: string | null;
 }
 
 export interface ResolvedCard {
@@ -453,6 +459,12 @@ export interface CardVariant {
   // "bonus") — colors the set symbol. Absent from older servers, null for
   // a corpus imported before rarity was stored.
   rarity?: string | null;
+  // What the Type, Mana Value and Color sorts read, off the card's front
+  // face (see CardRow). Absent from older servers; null for a corpus
+  // imported before they were kept.
+  type_line?: string | null;
+  mana_value?: number | null;
+  colors?: string | null;
 }
 
 /** One card a typed name search matched (GET /api/cards/search). */
@@ -494,10 +506,10 @@ export interface GalleryStatusResult {
 export interface PdfLayoutRequest {
   project_tag: string;
   entries: DeckEntryIn[];
-  /** The Custom sort's per-copy order: one `entries` index per printed
+  /** The Manual sort's per-copy order: one `entries` index per printed
    *  copy. Omitted for every other sort; an older server ignores it. */
   copy_order?: number[];
-  /** The Custom sort's order with a face on each item: [index, 0] for a
+  /** The Manual sort's order with a face on each item: [index, 0] for a
    *  copy, [index, 1] for a double-faced card's transform side placed as a
    *  card of its own. Wins over copy_order on a server that knows it. */
   face_order?: [number, 0 | 1][];
@@ -636,10 +648,11 @@ export interface RectMm {
 }
 
 /** Card order for the Decklist display AND the PDF/ZIP export output —
- *  one shared, persisted control (see deckEntries.sortCards). "(none)"
- *  keeps decklist insert order; "Custom" is the per-copy order dragged
- *  into the Grid view (docs/adr/0009). */
-export type SortPrimary = "Name" | "Set" | "(none)" | "Custom";
+ *  one shared, persisted control (see deckEntries.sortCards). "Manual" is
+ *  the per-copy order dragged into the Grid view (docs/adr/0009), which
+ *  is decklist insert order until something is dragged. Every other sort
+ *  also runs descending (ProjectSettings.sort_descending). */
+export type SortPrimary = "Manual" | "Name" | "Type" | "Mana Value" | "Color" | "Rarity" | "Set";
 
 // Mirrors PdfJobOut/PdfJobStatusOut. A render job exists because building
 // a sheet costs ~0.7s per unique card image, so the client needs something
@@ -783,10 +796,10 @@ export type ExportImageFormat = "png" | "jpg";
 export interface ExportZipRequest {
   project_tag: string;
   entries: DeckEntryIn[];
-  /** The Custom sort's per-copy order: one `entries` index per printed
+  /** The Manual sort's per-copy order: one `entries` index per printed
    *  copy. Omitted for every other sort; an older server ignores it. */
   copy_order?: number[];
-  /** The Custom sort's order with a face on each item: [index, 0] for a
+  /** The Manual sort's order with a face on each item: [index, 0] for a
    *  copy, [index, 1] for a double-faced card's transform side placed as a
    *  card of its own. Wins over copy_order on a server that knows it. */
   face_order?: [number, 0 | 1][];

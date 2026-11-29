@@ -518,6 +518,41 @@ def card_flavor_name(card: dict[str, Any]) -> str | None:
     return " // ".join(str(f.get("flavor_name") or f.get("name") or "") for f in faces)
 
 
+_WUBRG = "WUBRG"
+
+
+def card_sort_data(card: dict[str, Any]) -> dict[str, Any] | None:
+    """What the client's Type, Mana Value and Color sorts need from a card,
+    read off its front face: {"type_line", "mana_value", "colors"}, or None
+    when the card object has none of it (a corpus row pruned before these
+    fields were kept).
+
+    A double-faced card keeps them per face, so the front face's stand in
+    for whatever is missing at the top level; a top-level "Front // Back"
+    type line is cut to its front. `colors` is the color letters in WUBRG
+    order, "" for a colorless card."""
+    faces = [f for f in card.get("card_faces") or [] if isinstance(f, dict)]
+    front = faces[0] if faces else {}
+
+    def pick(key: str) -> Any:
+        return card[key] if card.get(key) is not None else front.get(key)
+
+    type_line = pick("type_line")
+    cmc = pick("cmc")
+    colors = pick("colors")
+    if type_line is None and cmc is None and colors is None:
+        return None
+    letters = None
+    if isinstance(colors, list):
+        have = {str(c).upper() for c in colors}
+        letters = "".join(c for c in _WUBRG if c in have)
+    return {
+        "type_line": str(type_line).split(" // ")[0].strip() if type_line else None,
+        "mana_value": float(cmc) if isinstance(cmc, (int, float)) else None,
+        "colors": letters,
+    }
+
+
 def card_printed_name(card: dict[str, Any]) -> str | None:
     """The card-level localized name of a non-English printing, or None.
 

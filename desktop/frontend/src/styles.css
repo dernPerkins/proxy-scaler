@@ -4064,6 +4064,32 @@ tbody tr:last-child td {
   font-weight: 550;
   color: var(--text-muted);
 }
+/* The dropdown and its Asc/Desc arrow, joined into one control. */
+.sort-joined {
+  display: flex;
+  align-items: stretch;
+}
+.sort-joined > .select-menu {
+  flex: 1;
+  min-width: 0;
+}
+.sort-joined .select-menu-toggle {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.sort-joined > .icon-btn {
+  flex: none;
+  margin-left: -1px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.sort-joined > .icon-btn:hover:not(:disabled),
+.sort-joined > .icon-btn:focus-visible {
+  position: relative;
+}
+.sort-joined > .icon-btn:disabled {
+  opacity: 0.45;
+}
 
 .summary-row {
   display: flex;

@@ -242,9 +242,14 @@ const PROJECTS_ADDED_COLUMNS: &[(&str, &str)] = &[
     // quietly starts printing a different back than it did last month.
     ("back_image_id", "INTEGER"),
     // Card order — one shared control for the Decklist display and the
-    // PDF/ZIP export output ('Name' | 'Set' | '(none)'). Opaque to Rust;
-    // only the frontend interprets the value.
+    // PDF/ZIP export output ('Manual' | 'Name' | 'Type' | 'Mana Value' |
+    // 'Color' | 'Rarity' | 'Set'). Opaque to Rust; only the frontend
+    // interprets the value. See migrate_sort_naming() for the two retired
+    // values.
     ("sort_primary", "TEXT NOT NULL DEFAULT 'Name'"),
+    // The shared sort runs descending. Manual has no direction and
+    // ignores it.
+    ("sort_descending", "INTEGER NOT NULL DEFAULT 0"),
     // Electronic cutter settings — see the SCHEMA comment. Opaque strings
     // like sort_primary; only the generation server interprets them.
     ("cutter", "TEXT NOT NULL DEFAULT 'none'"),
@@ -338,6 +343,14 @@ const PROJECT_CARDS_ADDED_COLUMNS: &[(&str, &str)] = &[
     // card with its own identity, not this printing's face.
     ("back_card", "TEXT"),
     ("back_art", "TEXT"),
+    // What the Type, Mana Value and Color sorts read, off the pinned
+    // printing's front face: its type line, its mana value, and its color
+    // letters in WUBRG order ('' is colorless). NULL for a Custom Image
+    // card and for a row not filled in yet; filled by imports and the
+    // rarity backfill (set_card_sort_data).
+    ("type_line", "TEXT"),
+    ("mana_value", "REAL"),
+    ("colors", "TEXT"),
 ];
 
 // Columns added to the two image libraries after their initial release.
@@ -431,6 +444,19 @@ fn migrate_guide_flags(conn: &Connection) -> Result<(), String> {
 /// long after a one-shot migration has come and gone. insert_project now
 /// sets the value explicitly, but this sweep stays unconditional to catch
 /// rows such a database already grew between the one-shot fix and now.
+/// The Sort control's "Custom" became "Manual" and "(none)" was removed.
+/// Manual starts from insert order until something is dragged, so a
+/// "(none)" project reads the same as before. Unconditional, like
+/// migrate_page_order_naming: the frontend only writes the new names.
+fn migrate_sort_naming(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "UPDATE projects SET sort_primary = 'Manual' WHERE sort_primary IN ('Custom', '(none)')",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn migrate_page_order_naming(conn: &Connection) -> Result<(), String> {
     conn.execute(
         "UPDATE projects SET page_order = 'duplex' WHERE page_order = 'interleaved'",
@@ -457,6 +483,7 @@ pub(crate) fn open_db(app: &AppHandle) -> Result<Connection, String> {
     add_missing_columns(&conn, "card_placements", CARD_PLACEMENTS_ADDED_COLUMNS)?;
     migrate_guide_flags(&conn)?;
     migrate_page_order_naming(&conn)?;
+    migrate_sort_naming(&conn)?;
     Ok(conn)
 }
 
@@ -651,11 +678,15 @@ pub struct ProjectSettings {
     #[serde(default)]
     pub lang_any: bool,
     // Card order for the Decklist display and PDF/ZIP export output.
-    // Opaque to Rust ('Name' | 'Set' | '(none)' as far as the frontend is
-    // concerned). Defaulted on deserialize so an older frontend build
-    // that doesn't send it doesn't wipe the setting.
+    // Opaque to Rust ('Manual' | 'Name' | 'Type' | 'Mana Value' | 'Color'
+    // | 'Rarity' | 'Set' as far as the frontend is concerned). Defaulted
+    // on deserialize so an older frontend build that doesn't send it
+    // doesn't wipe the setting.
     #[serde(default = "default_sort_primary")]
     pub sort_primary: String,
+    // That sort, descending. Ignored by Manual.
+    #[serde(default)]
+    pub sort_descending: bool,
     // Electronic cutter (registration marks for a cutting machine). All
     // defaulted on deserialize so a frontend build that predates cutters
     // can't wipe them. The strings are opaque here, like sort_primary.
@@ -846,6 +877,7 @@ impl Default for ProjectSettings {
             preferred_lang: default_preferred_lang(),
             lang_any: false,
             sort_primary: default_sort_primary(),
+            sort_descending: false,
             cutter: default_cutter(),
             cutter_mark_style: default_cutter_mark_style(),
             cutter_orientation: default_cutter_orientation(),
@@ -888,6 +920,11 @@ pub struct CardRow {
     pub flavor_name: Option<String>,
     /// The pinned printing's Scryfall rarity, for its set symbol's color.
     pub rarity: Option<String>,
+    /// The front face's type line, mana value and color letters, for the
+    /// Type, Mana Value and Color sorts (see the column comment).
+    pub type_line: Option<String>,
+    pub mana_value: Option<f64>,
+    pub colors: Option<String>,
     /// Set instead of scryfall_id for a Custom Image card. The frontend
     /// keys off this to render a "Custom" chip in place of the printing
     /// picker, and — importantly — to skip the background re-resolve that
@@ -1046,7 +1083,8 @@ fn cards_for_project(conn: &Connection, project_id: i64) -> Result<Vec<CardRow>,
                     c.set_code, c.collector_number, c.scryfall_id, c.lang, c.printed_name,
                     c.custom_image_id, ci.content_hash, c.rarity,
                     c.back_mode, c.back_image_id, bi.content_hash, c.face_art,
-                    c.flavor_name, c.back_card, c.back_art
+                    c.flavor_name, c.back_card, c.back_art,
+                    c.type_line, c.mana_value, c.colors
              FROM project_cards c
              LEFT JOIN custom_images ci ON ci.id = c.custom_image_id
              LEFT JOIN back_images bi ON bi.id = c.back_image_id
@@ -1072,6 +1110,9 @@ fn cards_for_project(conn: &Connection, project_id: i64) -> Result<Vec<CardRow>,
                 custom_image_id: row.get(10)?,
                 custom_hash: row.get(11)?,
                 rarity: row.get(12)?,
+                type_line: row.get(20)?,
+                mana_value: row.get(21)?,
+                colors: row.get(22)?,
                 back_mode: normalize_back_mode(row.get(13)?, row.get(14)?, back_card.is_some()),
                 back_image_id: row.get(14)?,
                 back_hash: row.get(15)?,
@@ -1145,6 +1186,7 @@ fn load_project(conn: &Connection, project_id: i64) -> Result<LoadedProject, Str
         preferred_lang: String,
         lang_any: bool,
         sort_primary: String,
+        sort_descending: bool,
         cutter: String,
         cutter_mark_style: String,
         cutter_orientation: String,
@@ -1181,7 +1223,7 @@ fn load_project(conn: &Connection, project_id: i64) -> Result<LoadedProject, Str
                     page_order, flip_edge,
                     back_offset_x_mm, back_offset_y_mm, back_image_id,
                     preferred_dpi, preferred_model, use_originals, preferred_lang, lang_any,
-                    sort_primary,
+                    sort_primary, sort_descending,
                     cutter, cutter_mark_style, cutter_orientation, cutter_inset_mm,
                     hide_cutter_marks_front, hide_cutter_marks_back,
                     export_image_format, export_with_bleed, export_bleed_mm,
@@ -1232,6 +1274,7 @@ fn load_project(conn: &Connection, project_id: i64) -> Result<LoadedProject, Str
                     preferred_lang: row.get("preferred_lang")?,
                     lang_any: row.get("lang_any")?,
                     sort_primary: row.get("sort_primary")?,
+                    sort_descending: row.get("sort_descending")?,
                     cutter: row.get("cutter")?,
                     cutter_mark_style: row.get("cutter_mark_style")?,
                     cutter_orientation: row.get("cutter_orientation")?,
@@ -1303,6 +1346,7 @@ fn load_project(conn: &Connection, project_id: i64) -> Result<LoadedProject, Str
             preferred_lang: loaded.preferred_lang,
             lang_any: loaded.lang_any,
             sort_primary: loaded.sort_primary,
+            sort_descending: loaded.sort_descending,
             cutter: loaded.cutter,
             cutter_mark_style: loaded.cutter_mark_style,
             cutter_orientation: loaded.cutter_orientation,
@@ -1581,6 +1625,7 @@ fn update_project_row(
          page_guide_width_pt = ?51, card_guide_color = ?52, page_guide_color = ?53,
          card_guide_line = ?54, page_guide_line = ?55, card_guide_corners = ?56,
          corner_radius = ?57, custom_corner_radius_mm = ?58,
+         sort_descending = ?59,
          updated_at = ?35
          WHERE id = ?36",
         params![
@@ -1642,6 +1687,7 @@ fn update_project_row(
             settings.card_guide_corners,
             settings.corner_radius,
             settings.custom_corner_radius_mm,
+            settings.sort_descending,
         ],
     )
     .map_err(|e| {
@@ -2614,6 +2660,45 @@ fn set_card_flavor_names_in(
         .map_err(|e| e.to_string())?;
     }
     tx.commit().map_err(|e| e.to_string())
+}
+
+/// What the Type, Mana Value and Color sorts read for one printing.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CardSortData {
+    #[serde(default)]
+    pub type_line: Option<String>,
+    #[serde(default)]
+    pub mana_value: Option<f64>,
+    #[serde(default)]
+    pub colors: Option<String>,
+}
+
+/// set_card_rarities for the sort data: the same backfill, the same keying.
+fn set_card_sort_data_in(
+    conn: &mut Connection,
+    project_id: i64,
+    sort_data: &HashMap<String, CardSortData>,
+) -> Result<(), String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for (scryfall_id, data) in sort_data {
+        tx.execute(
+            "UPDATE project_cards SET type_line = ?1, mana_value = ?2, colors = ?3
+             WHERE project_id = ?4 AND scryfall_id = ?5",
+            params![data.type_line, data.mana_value, data.colors, project_id, scryfall_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_card_sort_data(
+    app: AppHandle,
+    project_id: i64,
+    sort_data: HashMap<String, CardSortData>,
+) -> Result<(), String> {
+    let mut conn = open_db(&app)?;
+    set_card_sort_data_in(&mut conn, project_id, &sort_data)
 }
 
 #[tauri::command]
@@ -4455,6 +4540,72 @@ mod tests {
             ProjectSettings { sort_primary: "Set".to_string(), ..ProjectSettings::default() };
         update_project_row(&conn, id, "", &settings).expect("update");
         assert_eq!(load_project(&conn, id).expect("load").settings.sort_primary, "Set");
+    }
+
+    #[test]
+    fn sort_descending_roundtrips_and_defaults_off() {
+        let conn = test_conn();
+        let id = get_or_create_unnamed_project_id(&conn).expect("create");
+        assert!(!load_project(&conn, id).expect("load").settings.sort_descending);
+        let settings = ProjectSettings {
+            sort_primary: "Mana Value".to_string(),
+            sort_descending: true,
+            ..ProjectSettings::default()
+        };
+        update_project_row(&conn, id, "", &settings).expect("update");
+        let loaded = load_project(&conn, id).expect("load").settings;
+        assert_eq!(loaded.sort_primary, "Mana Value");
+        assert!(loaded.sort_descending);
+    }
+
+    #[test]
+    fn retired_sort_names_become_manual() {
+        let conn = test_conn();
+        let id = get_or_create_unnamed_project_id(&conn).expect("create");
+        let other = create_project_row(&conn, "Other").expect("other").id;
+        let third = create_project_row(&conn, "Third").expect("third").id;
+        conn.execute("UPDATE projects SET sort_primary = 'Custom' WHERE id = ?1", params![id])
+            .expect("custom");
+        conn.execute("UPDATE projects SET sort_primary = '(none)' WHERE id = ?1", params![other])
+            .expect("none");
+        conn.execute("UPDATE projects SET sort_primary = 'Set' WHERE id = ?1", params![third])
+            .expect("set");
+        migrate_sort_naming(&conn).expect("migrate");
+        migrate_sort_naming(&conn).expect("migrate again");
+        let sort = |pid| load_project(&conn, pid).expect("load").settings.sort_primary;
+        assert_eq!(sort(id), "Manual");
+        assert_eq!(sort(other), "Manual");
+        assert_eq!(sort(third), "Set");
+    }
+
+    #[test]
+    fn set_card_sort_data_backfills_by_printing_within_the_project() {
+        let mut conn = test_conn();
+        let id = get_or_create_unnamed_project_id(&conn).expect("create");
+        let other = create_project_row(&conn, "Other").expect("other").id;
+        let bolt = _resolved("1 Lightning Bolt (clu) 141", "Lightning Bolt", "clu", "141");
+        import_resolved_cards_into(&mut conn, id, "x", &[bolt.clone()]).expect("import");
+        import_resolved_cards_into(&mut conn, other, "x", &[bolt]).expect("import other");
+        let before = &cards_for_project(&conn, id).expect("cards")[0];
+        assert!(before.type_line.is_none() && before.mana_value.is_none() && before.colors.is_none());
+
+        let data = HashMap::from([(
+            "clu-141".to_string(),
+            CardSortData {
+                type_line: Some("Instant".to_string()),
+                mana_value: Some(1.0),
+                colors: Some("R".to_string()),
+            },
+        )]);
+        set_card_sort_data_in(&mut conn, id, &data).expect("backfill");
+        let card = &cards_for_project(&conn, id).expect("cards")[0];
+        assert_eq!(card.type_line.as_deref(), Some("Instant"));
+        assert_eq!(card.mana_value, Some(1.0));
+        assert_eq!(card.colors.as_deref(), Some("R"));
+        assert!(
+            cards_for_project(&conn, other).expect("cards")[0].type_line.is_none(),
+            "another project's rows are left alone"
+        );
     }
 
     #[test]

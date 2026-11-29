@@ -103,6 +103,8 @@ export interface ProjectSettings {
   // Card order — for the Decklist display and the PDF/ZIP export output
   // alike (one shared control; see deckEntries.sortCards).
   sort_primary: SortPrimary;
+  // That sort, descending. Manual has no direction and ignores it.
+  sort_descending: boolean;
   // Electronic cutter — registration marks for a cutting machine, and the
   // per-page-kind HIDE flags (same polarity and back default as the guide
   // flags). The inset is always mm; the display unit is an app setting.
@@ -188,6 +190,13 @@ export interface CardPlacement {
   face: 0 | 1;
 }
 
+/** What the Type, Mana Value and Color sorts read for one printing. */
+export interface CardSortData {
+  type_line: string | null;
+  mana_value: number | null;
+  colors: string | null;
+}
+
 export interface CardRow {
   id: number;
   sort_order: number;
@@ -211,6 +220,14 @@ export interface CardRow {
   // Stored with the card so the deck list can color symbols on load; null
   // until known (an older row or server), backfilled by setCardRarities.
   rarity: string | null;
+  // What the Type, Mana Value and Color sorts read, off the pinned
+  // printing's front face: its type line, its mana value, and its color
+  // letters in WUBRG order ("" is colorless). Null for a Custom Image card
+  // and until known (an older row, or a Card Database imported before
+  // these were kept), backfilled by setCardSortData.
+  type_line: string | null;
+  mana_value: number | null;
+  colors: string | null;
   // Set instead of scryfall_id when this card is a Custom Image — art the
   // user uploaded, which has no Scryfall printing. `custom_image_id` is
   // the local library row; `custom_hash` is the sha256 the *generation
@@ -474,6 +491,9 @@ export const projectApi = {
   // applied to every row of this project pinned to that printing.
   setCardRarities: (projectId: number, rarities: Record<string, string>) =>
     invokeCommand<void>("set_card_rarities", { projectId, rarities }),
+  // The same backfill for what the Type, Mana Value and Color sorts read.
+  setCardSortData: (projectId: number, sortData: Record<string, CardSortData>) =>
+    invokeCommand<void>("set_card_sort_data", { projectId, sortData }),
   // The same backfill for flavor names (scryfall_id -> name).
   setCardFlavorNames: (projectId: number, flavorNames: Record<string, string>) =>
     invokeCommand<void>("set_card_flavor_names", { projectId, flavorNames }),

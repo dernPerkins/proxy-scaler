@@ -932,6 +932,7 @@ fn main() {
             set_settings_presets,
             set_card_rarities,
             project_store::set_card_flavor_names,
+            project_store::set_card_sort_data,
             check_for_update,
             download_update,
             launch_installer,

@@ -16,7 +16,7 @@
 // the copies after the drop point shift along one slot, so the order never
 // has holes. Let go before it moves and it was a click: on the art, that opens
 // the card's printing picker. The first drag switches the shared Sort to
-// Custom, starting from the order on screen, and the PDF and ZIP then print in that order. A copy is
+// Manual, starting from the order on screen, and the PDF and ZIP then print in that order. A copy is
 // independent in placement only: its printing, art and back are its card's,
 // so changing them on one tile changes every copy (hovering a tile outlines
 // its siblings, and a double-faced card's front and transform tile outline
@@ -136,7 +136,7 @@ import { useQueuedThumb, useThumbnailQueue, type ThumbnailQueue } from "./imageG
 
 export interface DeckGridProps {
   /** Every printed copy in print order (deckEntries.deckCopies): the
-   *  placements under a Custom sort, otherwise the rows' order with each
+   *  placements under a Manual sort, otherwise the rows' order with each
    *  card's copies side by side. */
   copies: readonly DeckCopy[];
   /** The PDF tab's grid: columns across a page, rows down it. */

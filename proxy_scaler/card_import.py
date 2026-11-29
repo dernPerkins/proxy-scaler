@@ -94,7 +94,18 @@ def fetch_bulk_info(
     return info
 
 
-_FACE_KEYS = ("name", "oracle_id", "printed_name", "flavor_name")
+# type_line / colors / cmc: a double-faced card carries them per face, and
+# the client's Type, Color and Mana Value sorts read the front's
+# (scryfall.card_sort_data).
+_FACE_KEYS = (
+    "name",
+    "oracle_id",
+    "printed_name",
+    "flavor_name",
+    "type_line",
+    "colors",
+    "cmc",
+)
 
 
 def prune_card(card: dict[str, Any]) -> dict[str, Any]:
@@ -121,6 +132,12 @@ def prune_card(card: dict[str, Any]) -> dict[str, Any]:
         "image_status",
         "highres_image",
         "rarity",
+        # What the client's Type, Mana Value and Color sorts read
+        # (scryfall.card_sort_data). A corpus imported before these were
+        # kept has none until its next import.
+        "type_line",
+        "cmc",
+        "colors",
     ):
         if key in card:
             pruned[key] = card[key]

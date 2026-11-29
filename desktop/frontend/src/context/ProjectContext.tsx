@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { generationApi } from "../api/generation";
-import { projectApi, type CardPlacement } from "../api/project";
+import { projectApi, type CardPlacement, type CardSortData } from "../api/project";
 import { getConnectionMode, getProbedDevice, subscribeProbedDevice } from "../config";
 import { setProjectSnapshot } from "../syncCustoms";
 import { defaultPresetOverlay, pickPresetFields, presetQueryOptions } from "../settingsPresets";
@@ -112,6 +112,7 @@ export function getDefaultSettings(): ProjectSettings {
     back_offset_y_mm: 0,
     back_image_id: null,
     sort_primary: "Name",
+    sort_descending: false,
     // Electronic cutter: off. Marks hidden on back pages by default for
     // the same reason the guides are — they only matter on the side you
     // cut from. Mirrors project_store.rs's column defaults.
@@ -312,11 +313,13 @@ interface ProjectContextValue {
   ) => Promise<void>;
   /** Stores rarities (scryfall_id -> rarity) learned for cards that were
    *  saved without one. See DecklistPage's rarity backfill. */
-  /** Fills in what older rows lack: rarities (rows with none) and flavor
-   *  names, both keyed by scryfall_id. */
+  /** Fills in what older rows lack: rarities (rows with none), flavor
+   *  names, and what the Type, Mana Value and Color sorts read, all keyed
+   *  by scryfall_id. */
   backfillRarities: (
     rarities: Record<string, string>,
     flavorNames?: Record<string, string>,
+    sortData?: Record<string, CardSortData>,
   ) => Promise<void>;
   /** Whether the project has a name. Deliberately not "is saved": since
    *  settings began writing through (.scratch/optional-projects/spec.md
@@ -1551,14 +1554,21 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     applyCardResolutions: async (updates) => {
       await applyCardResolutionsMutation.mutateAsync(updates);
     },
-    backfillRarities: async (rarities, flavorNames = {}) => {
+    backfillRarities: async (rarities, flavorNames = {}, sortData = {}) => {
       const id = projectIdRef.current;
       if (id == null) return;
       if (Object.keys(rarities).length > 0) await projectApi.setCardRarities(id, rarities);
       if (Object.keys(flavorNames).length > 0) {
         await projectApi.setCardFlavorNames(id, flavorNames);
       }
-      if (Object.keys(rarities).length === 0 && Object.keys(flavorNames).length === 0) return;
+      if (Object.keys(sortData).length > 0) await projectApi.setCardSortData(id, sortData);
+      if (
+        Object.keys(rarities).length === 0 &&
+        Object.keys(flavorNames).length === 0 &&
+        Object.keys(sortData).length === 0
+      ) {
+        return;
+      }
       // Only rows still holding no rarity: a printing picked while the
       // request was out already carries its own.
       setCards((prev) =>
@@ -1566,8 +1576,14 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
           if (!c.scryfall_id) return c;
           const rarity = c.rarity == null ? rarities[c.scryfall_id] : undefined;
           const flavor = flavorNames[c.scryfall_id];
-          if (rarity == null && flavor == null) return c;
-          return { ...c, rarity: rarity ?? c.rarity, flavor_name: flavor ?? c.flavor_name };
+          const sort = sortData[c.scryfall_id];
+          if (rarity == null && flavor == null && sort == null) return c;
+          return {
+            ...c,
+            rarity: rarity ?? c.rarity,
+            flavor_name: flavor ?? c.flavor_name,
+            ...(sort ?? {}),
+          };
         }),
       );
     },

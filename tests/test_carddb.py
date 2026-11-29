@@ -516,6 +516,19 @@ def test_upsert_stores_rarity_and_variants_carry_it(conn) -> None:
     assert variant["rarity"] == "mythic"
 
 
+def test_sort_data_by_id_skips_unknown_and_rows_without_any(conn) -> None:
+    carddb.upsert_cards(
+        conn,
+        [
+            _card(id="a", collector_number="1", type_line="Land", cmc=0.0, colors=[]),
+            _card(id="b", collector_number="2"),  # imported before the fields were kept
+        ],
+    )
+    assert carddb.sort_data_by_id(conn, ["a", "b", "missing"]) == {
+        "a": {"type_line": "Land", "mana_value": 0.0, "colors": ""}
+    }
+
+
 def test_rarities_by_id_skips_unknown_and_null(conn) -> None:
     carddb.upsert_cards(
         conn,

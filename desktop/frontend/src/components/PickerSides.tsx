@@ -15,7 +15,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { generationApi } from "../api/generation";
-import { faceArtKind, projectApi, type CardRow, type ScryfallFaceSource } from "../api/project";
+import {
+  faceArtKind,
+  projectApi,
+  type CardRow,
+  type ScryfallFaceSource,
+} from "../api/project";
 import type { BackMode, CardSearchHit, CardVariant, CustomImage, ImageOrigin } from "../api/types";
 import { useBackLibrary } from "../cardBacks";
 import { useProject } from "../context/ProjectContext";
@@ -353,8 +358,14 @@ function ImgTile(props: {
   onSelect: () => void;
   onPick?: () => void;
 }) {
+  // The view opens scrolled to the choice in force, like the printing
+  // grid. On mount only: a tile chosen later is already in view.
+  const tile = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (props.active) tile.current?.scrollIntoView({ block: "center" });
+  }, []);
   return (
-    <div className={`printing-tile${props.active ? " active" : ""}`}>
+    <div ref={tile} className={`printing-tile${props.active ? " active" : ""}`}>
       <button
         type="button"
         className="printing-tile-pick"
@@ -629,6 +640,9 @@ function CustomGrid(props: {
     queryKey: ["custom-images"],
     queryFn: () => projectApi.listCustomImages(),
   });
+  // Uploads only, like the Customs tab: MPC Fill downloads are chosen on
+  // the MPC Fill tab, for the card they are art of.
+  const uploads = (images.data ?? []).filter((image) => image.mpc == null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const upload = async (file: File) => {
@@ -649,14 +663,14 @@ function CustomGrid(props: {
     <>
       <div className="printing-grid-controls">
         <span className="printing-grid-count">
-          {images.data?.length ?? 0} {images.data?.length === 1 ? "Image" : "Images"}
+          {uploads.length} {uploads.length === 1 ? "Image" : "Images"}
         </span>
         <UploadButton label="Upload New Image" busy={busy} onFile={(file) => void upload(file)} />
       </div>
       <div className="modal-body">
       {error && <p className="hint">{error}</p>}
       <div className="printing-grid">
-        {(images.data ?? []).map((image) => (
+        {uploads.map((image) => (
           <CustomTile
             key={image.id}
             image={image}

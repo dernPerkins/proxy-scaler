@@ -31,6 +31,7 @@ from typing import Any, Iterable, Sequence
 from . import db as _db
 from .scryfall import (
     card_flavor_name,
+    card_sort_data,
     card_image_version,
     card_printed_name,
     expected_face_count,
@@ -546,6 +547,26 @@ def rarities_by_id(conn: sqlite3.Connection, ids: Iterable[str]) -> dict[str, st
             chunk,
         ):
             out[row["id"]] = row["rarity"]
+    return out
+
+
+def sort_data_by_id(conn: sqlite3.Connection, ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+    """scryfall_id -> card_sort_data for whichever of `ids` the corpus holds
+    with any (rows imported before the fields were kept have none)."""
+    unique = list(dict.fromkeys(ids))
+    out: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(unique), 500):
+        chunk = unique[start : start + 500]
+        marks = ",".join("?" * len(chunk))
+        for row in conn.execute(
+            f"SELECT id, card_json FROM cards WHERE id IN ({marks})", chunk
+        ):
+            try:
+                data = card_sort_data(json.loads(row["card_json"] or "{}"))
+            except (TypeError, ValueError):
+                continue
+            if data:
+                out[row["id"]] = data
     return out
 
 

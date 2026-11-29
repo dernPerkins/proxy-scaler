@@ -1,27 +1,122 @@
 import type { CardPlacement, CardRow } from "./api/project";
 import type { DeckEntryIn, SortPrimary } from "./api/types";
 
+/** The shared sort: ProjectSettings' two sort fields. */
+export interface CardSort {
+  sort_primary: SortPrimary;
+  sort_descending: boolean;
+}
+
+type SortKey = string | number | null;
+
+// The main type of a card with several, most telling first: an Artifact
+// Creature is a Creature, an Artifact Land a Land. A token is a Token
+// whatever else it is (a "Token Creature — Goblin" is not a Creature
+// here), and so is an emblem: it sits with the tokens on the table, so it
+// prints with them. Scryfall has no "main type" field, so this reads the
+// type line.
+const MAIN_TYPES = [
+  "Token",
+  "Land",
+  "Creature",
+  "Planeswalker",
+  "Battle",
+  "Artifact",
+  "Enchantment",
+  "Instant",
+  "Sorcery",
+];
+const SUPERTYPES = new Set(["Legendary", "Basic", "Snow", "World", "Ongoing", "Host", "Elite"]);
+
+/** The one type the Type sort files a card under, from its front face's
+ *  type line; null without one. An Emblem is a Token. A line with none of
+ *  MAIN_TYPES (a Conspiracy) is its first word that isn't a supertype. */
+export function mainType(typeLine: string | null): string | null {
+  if (!typeLine) return null;
+  const words = typeLine.split("—")[0].split(/\s+/).filter(Boolean);
+  if (words.includes("Emblem")) return "Token";
+  return (
+    MAIN_TYPES.find((t) => words.includes(t)) ?? words.find((w) => !SUPERTYPES.has(w)) ?? words[0] ?? null
+  );
+}
+
+const RARITIES = ["common", "uncommon", "rare", "mythic", "special", "bonus"];
+
+/** Color order: W, U, B, R, G, then colorless, then multicolor, the
+ *  multicolor ones compared letter by letter with WUBRG as the alphabet
+ *  (WB before WR before UG). `colors` is the letters in WUBRG order. */
+function colorOrder(colors: string | null): string {
+  if (colors == null) return "9";
+  if (colors === "") return "1";
+  const letters = [...colors].map((c) => "WUBRG".indexOf(c)).join("");
+  return (colors.length === 1 ? "0" : "2") + letters;
+}
+
+/** The Color sort's key. Lands, then Tokens, come after every other card
+ *  rather than among the colorless ones (a land has no color, but nobody
+ *  files it with the artifacts), each in color order among themselves. */
+function colorKey(card: CardRow): string | null {
+  const type = mainType(card.type_line);
+  if (type === "Land") return "3" + colorOrder(card.colors);
+  if (type === "Token") return "4" + colorOrder(card.colors);
+  return card.colors == null ? null : colorOrder(card.colors);
+}
+
+const SORT_KEYS: Record<Exclude<SortPrimary, "Manual">, (c: CardRow) => SortKey> = {
+  Name: (c) => c.name.toLowerCase(),
+  Type: (c) => mainType(c.type_line),
+  "Mana Value": (c) => c.mana_value,
+  Color: colorKey,
+  Rarity: (c) => {
+    if (c.rarity == null) return null;
+    const at = RARITIES.indexOf(c.rarity);
+    return at < 0 ? RARITIES.length : at;
+  },
+  Set: (c) => c.set_code?.toLowerCase() ?? null,
+};
+
+function compareKeys(a: SortKey, b: SortKey): number {
+  // A card with no value (a Custom Image, a row not filled in yet, no
+  // rarity) goes after every card that has one.
+  if (a == null || b == null) return a == null ? (b == null ? 0 : 1) : -1;
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  return String(a).localeCompare(String(b));
+}
+
 /** The one sort applied everywhere card order is visible: the Decklist
  *  display AND the entries sent for PDF/ZIP export (the server prints in
- *  the order the entries array arrives). "(none)" keeps DB sort_order,
- *  i.e. decklist insert order. "Custom" orders cards by where their first
- *  copy sits in the placements (docs/adr/0009) — the Row view's order;
- *  the copies themselves print where deckCopies/printOrder put them. */
+ *  the order the entries array arrives). "Manual" orders cards by where
+ *  their first copy sits in the placements (docs/adr/0009) — the Row
+ *  view's order; the copies themselves print where deckCopies/printOrder
+ *  put them — and has no direction.
+ *
+ *  Every other sort compares one key per card, and descending turns that
+ *  comparison around, cards with no value included (last ascending, first
+ *  descending). Ties keep one order either way: name, then set, then
+ *  collector number. */
 export function sortCards(
   cards: CardRow[],
-  primary: SortPrimary,
+  sort: CardSort,
   placements: readonly CardPlacement[] = [],
 ): CardRow[] {
-  if (primary === "(none)") return cards;
-  if (primary === "Custom") {
+  // A value from before the rename (Rust migrates both on open).
+  const stored = sort.sort_primary as string;
+  const primary: SortPrimary = stored === "Custom" || stored === "(none)" ? "Manual" : sort.sort_primary;
+  if (primary === "Manual") {
     const first = new Map<number, number>();
     for (const p of placements) if ((p.face ?? 0) === 0 && !first.has(p.card_id)) first.set(p.card_id, p.position);
     const at = (c: CardRow) => first.get(c.id) ?? Number.MAX_SAFE_INTEGER;
     return [...cards].sort((a, b) => at(a) - at(b));
   }
-  const key = (c: CardRow) =>
-    (primary === "Name" ? c.name : (c.set_code ?? "")).toLowerCase();
-  return [...cards].sort((a, b) => key(a).localeCompare(key(b)));
+  const key = SORT_KEYS[primary] ?? SORT_KEYS.Name;
+  const direction = sort.sort_descending ? -1 : 1;
+  return [...cards].sort(
+    (a, b) =>
+      direction * compareKeys(key(a), key(b)) ||
+      a.name.toLowerCase().localeCompare(b.name.toLowerCase()) ||
+      (a.set_code ?? "").localeCompare(b.set_code ?? "") ||
+      (a.collector_number ?? "").localeCompare(b.collector_number ?? "", undefined, { numeric: true }),
+  );
 }
 
 /** One printed copy of a card: what the Grid draws as a tile. */
@@ -40,19 +135,19 @@ const copiesWanted = (card: CardRow) => Math.max(1, Math.round(card.quantity ?? 
 
 /** The deck as printed copies, in the order they print.
  *
- *  Custom walks the placements, so copies of one card can sit anywhere.
+ *  Manual walks the placements, so copies of one card can sit anywhere.
  *  Every other sort is sortCards with each card's copies side by side —
  *  exactly how the server groups them — but still carries each copy's
- *  placement id, so a drag on that order can become the Custom order.
+ *  placement id, so a drag on that order can become the Manual order.
  *
  *  `transformCards` are the double-faced cards whose transform side prints
  *  as a card of its own (pairing off on the PDF tab): each copy of one also
- *  gets a face-1 copy, where its transform placement puts it under Custom,
+ *  gets a face-1 copy, where its transform placement puts it under Manual,
  *  and after the card's fronts under every other sort — the server's
  *  grouped order, a printing's face 0 before its face 1. */
 export function deckCopies(
   cards: CardRow[],
-  primary: SortPrimary,
+  sort: CardSort,
   placements: readonly CardPlacement[],
   transformCards: ReadonlySet<number> = new Set(),
 ): DeckCopy[] {
@@ -73,8 +168,8 @@ export function deckCopies(
     );
   };
   const faces = (card: CardRow): (0 | 1)[] => (transformCards.has(card.id) ? [0, 1] : [0]);
-  if (primary !== "Custom") {
-    return sortCards(cards, primary).flatMap((card) => faces(card).flatMap((f) => copiesOf(card, f)));
+  if (sort.sort_primary !== "Manual") {
+    return sortCards(cards, sort).flatMap((card) => faces(card).flatMap((f) => copiesOf(card, f)));
   }
   const cardById = new Map(cards.map((c) => [c.id, c]));
   const taken = new Map<string, number>();
@@ -103,12 +198,12 @@ export function deckCopies(
 }
 
 /** What the PDF and ZIP tabs send: the entries in the shared sort's order
- *  and, for Custom, `copy_order` — one entries index per printed copy, in
+ *  and, for Manual, `copy_order` — one entries index per printed copy, in
  *  print order. The server ignores a copy_order that doesn't name every
  *  entry exactly `quantity` times (pdf_layout.checked_copy_order) and
  *  prints grouped, so a list racing a quantity change can't drop cards.
  *
- *  Custom also sends `face_order` once any card has transform placements:
+ *  Manual also sends `face_order` once any card has transform placements:
  *  the same order with every transform placement in it, whether or not that
  *  card is known here to be double-faced or its transform prints on its own
  *  — the server pairs, and ignores transform items for a paired or
@@ -117,19 +212,19 @@ export function deckCopies(
  *  transforms back beside its fronts. */
 export function printOrder(
   cards: CardRow[],
-  primary: SortPrimary,
+  sort: CardSort,
   placements: readonly CardPlacement[],
 ): {
   entries: DeckEntryIn[];
   copyOrder: number[] | undefined;
   faceOrder: [number, 0 | 1][] | undefined;
 } {
-  const sorted = sortCards(cards, primary, placements);
+  const sorted = sortCards(cards, sort, placements);
   const entries = sorted.map(cardToEntry);
-  if (primary !== "Custom") return { entries, copyOrder: undefined, faceOrder: undefined };
+  if (sort.sort_primary !== "Manual") return { entries, copyOrder: undefined, faceOrder: undefined };
   const index = new Map(sorted.map((c, i) => [c.id, i]));
   const everyTransform = new Set(placements.filter((p) => p.face === 1).map((p) => p.card_id));
-  const copies = deckCopies(cards, primary, placements, everyTransform);
+  const copies = deckCopies(cards, sort, placements, everyTransform);
   const copyOrder = copies.filter((c) => c.face === 0).map((c) => index.get(c.card.id)!);
   if (everyTransform.size === 0) return { entries, copyOrder, faceOrder: undefined };
   const placed = new Map<number, number>();

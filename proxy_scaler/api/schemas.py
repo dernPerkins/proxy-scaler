@@ -218,6 +218,12 @@ class ResolvedFaceOut(BaseModel):
     # pinned card so set symbols are colored without asking again. None
     # for a corpus imported before rarity was kept.
     rarity: str | None = None
+    # What the client's Type, Mana Value and Color sorts read, off the
+    # card's front face (scryfall.card_sort_data). None when the card
+    # object has none: a corpus imported before they were kept.
+    type_line: str | None = None
+    mana_value: float | None = None
+    colors: str | None = None
 
 
 class ResolvedCardOut(BaseModel):
@@ -487,7 +493,7 @@ class PdfLayoutIn(BaseModel):
     project_tag: str
     entries: list[DeckEntryIn]
     project_name: str = ""
-    # The Decklist's Custom sort (docs/adr/0009): one index into `entries`
+    # The Decklist's Manual sort (docs/adr/0009): one index into `entries`
     # per printed copy, in print order — [A x2, B x1] with [0, 1, 0] prints
     # A, B, A. Ignored unless it names each entry exactly `quantity` times
     # (pdf_layout.checked_copy_order); absent, copies print grouped.
@@ -798,7 +804,7 @@ class ExportZipIn(BaseModel):
     project_tag: str
     entries: list[DeckEntryIn]
     project_name: str = ""
-    # The Decklist's Custom sort (docs/adr/0009): one index into `entries`
+    # The Decklist's Manual sort (docs/adr/0009): one index into `entries`
     # per printed copy, in print order — [A x2, B x1] with [0, 1, 0] prints
     # A, B, A. Ignored unless it names each entry exactly `quantity` times
     # (pdf_layout.checked_copy_order); absent, copies print grouped.
@@ -1052,6 +1058,14 @@ class CardRaritiesIn(BaseModel):
     ids: list[str] = Field(max_length=2000)
 
 
+class CardSortDataOut(BaseModel):
+    # Off the card's front face. `colors` is its color letters in WUBRG
+    # order, "" for colorless.
+    type_line: str | None = None
+    mana_value: float | None = None
+    colors: str | None = None
+
+
 class CardRaritiesOut(BaseModel):
     # scryfall_id -> rarity, for the ids the corpus has a rarity for. Ids it
     # lacks, or rows from before v3, are simply absent.
@@ -1060,6 +1074,10 @@ class CardRaritiesOut(BaseModel):
     # corpus imported before they were kept has none). Rides on the same
     # backfill so existing deck rows learn them.
     flavor_names: dict[str, str] = Field(default_factory=dict)
+    # scryfall_id -> what the Type, Mana Value and Color sorts read, for the
+    # ids the corpus has it for (one imported before they were kept has
+    # none). Same backfill again.
+    sort_data: dict[str, CardSortDataOut] = Field(default_factory=dict)
 
 
 class CardFaceCountsIn(BaseModel):

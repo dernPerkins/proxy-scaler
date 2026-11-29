@@ -95,9 +95,9 @@ export default function ExportPage() {
 
   // Sorted before mapping: ZIP filenames are numbered in entries order,
   // so this is where the shared sort dropdown reaches the exported files.
-  // A Custom sort numbers them in its per-copy order (copy_order, and
+  // A Manual sort numbers them in its per-copy order (copy_order, and
   // face_order for transform sides placed on their own).
-  const { entries, copyOrder, faceOrder } = printOrder(cards, settings.sort_primary, placements);
+  const { entries, copyOrder, faceOrder } = printOrder(cards, settings, placements);
 
   // Same selectors, same persisted fields as the PDF tab (settings.
   // preferred_model / preferred_dpi) — deliberately shared, not

@@ -1232,7 +1232,8 @@ export function PrintingGridModal(props: {
   if (sideView) {
     const customFace = side === "back" ? 1 : 0;
     const stagedCustom = props.walk.staged?.faces.get(customFace);
-    const customChosenId = backCard
+    const customChosenId =
+      side === "back" && backCard
       ? (back.back_art?.custom_image_id ?? null)
       : stagedCustom
         ? stagedCustom.kind === "custom"

@@ -311,6 +311,7 @@ generation-server state.
 | `set_card_printing` | Change one card to a different printing: pins `scryfall_id` and refreshes the display cache (name/set/collector/lang/rarity). The user-chosen twin of a resolution |
 | `set_cards_resolution` | Batched persist of post-import resolve results — one transaction for the whole decklist (see the resolve → generate flow, step 2) |
 | `set_card_rarities` | Backfills `rarity` (which colors set symbols) for a project's cards stored without one, keyed by `scryfall_id` from `/api/cards/rarities`. New pins carry rarity already, so this only runs once per older row |
+| `set_card_sort_data` | The same backfill for what the Type, Mana Value and Color sorts read: `type_line`, `mana_value` and `colors` (WUBRG letters, `''` for colorless) off the printing's front face, keyed by `scryfall_id`. Filled from `/api/cards/rarities` (`sort_data`) and from a decklist import's resolve |
 | `get_last_project_id` / `set_last_project_id` | Auto-load-on-launch support (`app_settings`) |
 | `get_quit_prompt_suppressed` / `set_quit_prompt_suppressed` | The quit prompt's "Don't ask again" (`app_settings`, alongside `last_project_id` and `recent_remote_hosts`). Absent means "still offer" |
 | `list_recent_hosts` / `add_recent_host` / `remove_recent_host` | Remembered Remote address+port pairs for the connection screens (`app_settings`) |
@@ -386,13 +387,43 @@ mode > `reverse_fill` + the universal `back_image_hash`
 (`pdf_layout.resolve_reverse`). A paired double-faced card therefore ignores
 its per-card choice. Deleting a back resets cards that chose it to
 `inherit` (a project, by contrast, is left back-less). UI:
-`components/CardBackPicker.tsx`, the swatch column on each Decklist row;
+`components/CardBackPicker.tsx`, the swatch column on each Decklist row
+(for a Scryfall card it opens the art picker on its Back, see below; a
+Custom Image card keeps the swatch's own modal);
 `cardBacks.ts` syncs every referenced back to the connected server. The ZIP
 tab carries its own `export_reverse_fill` / `export_back_faces_as_reverse`
 (sent as `ExportZipIn.reverse_fill` / `back_faces_as_reverse`) so a ZIP
 follows the same rules as the PDF; a Reverse that resolves to blank ships
 as a generated plain white card in the TCGPlaytest format and as no
 `BACK/` file in the plain one.
+
+**Back Cards** (`back_mode = 'card'` + `project_cards.back_card`,
+`set_card_back_card`; [ADR-0011](./docs/adr/0011-a-back-card-gives-the-reverse-its-own-identity.md)):
+a card's Reverse can instead carry one face of a different Scryfall card,
+usually a token. It is chosen in the art picker, which treats both sides
+of a card alike (`components/PickerSides.tsx` in `PrintingGridModal`): a
+Front | Back toggle over the preview, the sources Scryfall | MPC Fill |
+Custom | Backs, and a card search in the head whose pick puts that card on
+the side being viewed (on the Front it replaces the card; on the Back it is
+the Back Card, whose printings the grid then lists). Every choice, the
+Reverse included, is staged in the deck walk (`StagedChanges.back`) and
+applied on Confirm. It is sent as `DeckEntryIn.back_card` and keeps its own identity end to end:
+Generate/Download fetch its face under its own name
+(`generation._override_printings`), `match_quantities` attaches its chosen
+image to the front's units as `PrintUnit.back_face` without adding a unit
+or a quantity, and `build_print_slots` puts it in `PrintSlot.reverse`,
+where it wins over a transform side. On a double-faced card the Back Card
+replaces the card's own back face, which then leaves the print whether or
+not faces are paired, and loses its Grid tile (its placements are kept).
+A Back Card can be given art of its own, MPC Fill art or a Custom Image
+(`project_cards.back_art`, in the face art format; `set_card_back_art` /
+`set_card_back_art_pending`): it stays the same card by name, the image is
+not a Back Library entry, and it syncs, registers and upscales like face
+art (`BackCardIn.custom_hash`; `art_pending` while MPC Fill art is chosen
+but not downloaded, when the Reverse prints nothing rather than the
+Scryfall face). A Back Card with no image is reported
+missing by its own name and never falls back to a Back Image. Imports
+never merge into a row that has one: the back is part of a card's identity.
 
 ### HTTP (generation server — `proxy_scaler/api/`)
 

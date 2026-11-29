@@ -234,10 +234,10 @@ export default function PdfPage() {
   // useState here and silently reset to defaults on every reload.
   // Sorted before mapping: the server prints/paginates in entries order,
   // so this is where the shared sort dropdown reaches the actual PDF. A
-  // Custom sort adds copy_order, and face_order once transform sides have
+  // Manual sort adds copy_order, and face_order once transform sides have
   // placements (in `layout`, so every request and every preview query key
   // carries them).
-  const { entries, copyOrder, faceOrder } = printOrder(cards, settings.sort_primary, placements);
+  const { entries, copyOrder, faceOrder } = printOrder(cards, settings, placements);
   const layout: LayoutSettings = {
     ...(copyOrder ? { copy_order: copyOrder } : {}),
     ...(faceOrder ? { face_order: faceOrder } : {}),
@@ -367,7 +367,7 @@ export default function PdfPage() {
   // exactly those cards (deckImageActions.ts); an older server that doesn't
   // name them gets the whole deck, which both skip what already exists.
   const deckImages = useDeckImageActions();
-  const sortedCards = sortCards(cards, settings.sort_primary, placements);
+  const sortedCards = sortCards(cards, settings, placements);
   const cardsAt = (indices: number[] | undefined): CardRow[] =>
     indices == null ? cards : [...new Set(indices)].flatMap((i) => sortedCards[i] ?? []);
   const summary = previewQuery.data;

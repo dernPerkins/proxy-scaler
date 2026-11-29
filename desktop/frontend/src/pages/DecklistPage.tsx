@@ -295,6 +295,28 @@ export default function DecklistPage() {
         const before = new Set(cards.map((c) => c.id));
         const after = await importResolvedCards(decklistDraft, resolvedCards);
         importedCards = after.filter((c) => !before.has(c.id));
+        // The resolve also said what the Type, Mana Value and Color sorts
+        // read. Stored here because, with no Card Database, the backfill
+        // has nowhere to learn it.
+        const sortData = Object.fromEntries(
+          result.resolved.flatMap((rc) => {
+            const face = rc.faces[0];
+            if (!face || (face.type_line == null && face.mana_value == null && face.colors == null)) {
+              return [];
+            }
+            return [
+              [
+                face.scryfall_id,
+                {
+                  type_line: face.type_line ?? null,
+                  mana_value: face.mana_value ?? null,
+                  colors: face.colors ?? null,
+                },
+              ],
+            ];
+          }),
+        );
+        if (Object.keys(sortData).length > 0) await backfillRarities({}, {}, sortData);
       }
       if (
         importedCards.length > 0 &&
@@ -458,7 +480,10 @@ export default function DecklistPage() {
     const missing = [
       ...new Set(
         cards
-          .filter((c) => c.scryfall_id && (c.rarity == null || c.flavor_name == null))
+          .filter(
+            (c) =>
+              c.scryfall_id && (c.rarity == null || c.flavor_name == null || c.type_line == null),
+          )
           .map((c) => c.scryfall_id as string)
           .filter((id) => !rarityAttempted.current.has(id)),
       ),
@@ -474,6 +499,9 @@ export default function DecklistPage() {
         backfillRarities(
           Object.fromEntries(Object.entries(r.rarities).filter(([id]) => lacksRarity.has(id))),
           r.flavor_names ?? {},
+          // What the Type, Mana Value and Color sorts read; a Card Database
+          // imported before those were kept sends none.
+          r.sort_data ?? {},
         ),
       )
       // A failed request is retried the next time the cards change.
@@ -963,7 +991,7 @@ export default function DecklistPage() {
   const { galleryByCard, tasksByCard } = groupByCard(gallery, tasks);
   const { galleryByName, tasksByName } = groupByCardName(gallery, tasks);
 
-  const sortedCards = sortCards(cards, settings.sort_primary, placements);
+  const sortedCards = sortCards(cards, settings, placements);
   const removeCopy = (copy: DeckCopy) => {
     if (copy.placementId != null) removeCardCopy(copy.placementId);
     else if ((copy.card.quantity ?? 1) > 1) setCardQuantity(copy.card.id, (copy.card.quantity ?? 1) - 1);
@@ -1101,7 +1129,7 @@ export default function DecklistPage() {
     () =>
       deckCopies(
         cards,
-        settings.sort_primary,
+        { sort_primary: settings.sort_primary, sort_descending: settings.sort_descending },
         placements,
         // Not a card whose Back Card took its transform side's place: that
         // side leaves the print, so it has no tile. Its placements are
@@ -1115,7 +1143,7 @@ export default function DecklistPage() {
             : [],
         ),
       ),
-    [cards, settings.sort_primary, placements, transformsOnTheirOwn, doubleFacedKey],
+    [cards, settings.sort_primary, settings.sort_descending, placements, transformsOnTheirOwn, doubleFacedKey],
   );
 
   async function clearFaceArt(card: CardRow, face: number) {
@@ -1599,22 +1627,22 @@ export default function DecklistPage() {
             serverUnavailable={serverUnavailable}
             openPicker={(card, request) => setWalk({ cardId: card.id, request })}
             reorder={(placementIds) => {
-              // Under Custom, placements the Grid doesn't draw — transform
+              // Under Manual, placements the Grid doesn't draw — transform
               // sides while they print on their fronts' backs — hold their
               // slots, so turning pairing off again finds a dragged transform
               // where it was left. Under any other sort the drawn order is all
               // there is, and Rust puts the undrawn transforms beside their
               // fronts.
-              if (settings.sort_primary === "Custom") {
+              if (settings.sort_primary === "Manual") {
                 const drawn = new Set(placementIds);
                 const next = placementIds[Symbol.iterator]();
                 placementIds = placements.map((p) => (drawn.has(p.id) ? next.next().value! : p.id));
               }
               setPlacementOrder(placementIds);
-              // A drag on any other sort starts the Custom order from what
-              // was on screen; Name/Set/(none) are still there to go back to.
-              if (settings.sort_primary !== "Custom") {
-                setSettings((s) => ({ ...s, sort_primary: "Custom" }));
+              // A drag on any other sort starts the Manual order from what
+              // was on screen; the other sorts are still there to go back to.
+              if (settings.sort_primary !== "Manual") {
+                setSettings((s) => ({ ...s, sort_primary: "Manual" }));
               }
             }}
             addCopy={(card) => setCardQuantity(card.id, (card.quantity ?? 1) + 1)}
