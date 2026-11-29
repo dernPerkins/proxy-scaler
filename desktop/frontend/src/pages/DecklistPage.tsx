@@ -1617,6 +1617,7 @@ export default function DecklistPage() {
           <DeckGrid
             tileWidth={cardSize.tileWidth}
             tileLayout={cardSize.layout}
+            statusHidden={panels.cardStatusHidden}
             copies={copies}
             cols={settings.cols}
             rows={settings.rows}

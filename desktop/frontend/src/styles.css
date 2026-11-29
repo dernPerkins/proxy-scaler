@@ -1303,8 +1303,14 @@ html.notch-full-screen .tabs a {
   border-radius: 12px;
 }
 .deck-grid.is-art .deck-cell-foot,
-.deck-grid.is-compact .deck-cell-foot {
+.deck-grid.is-compact .deck-cell-foot,
+.deck-grid.no-foot .deck-cell-foot {
   display: none;
+}
+/* Hide Card Status at the larger sizes: the foot goes, the card keeps its
+   padding. An empty slot is then the art plus that padding (12 + 14). */
+.deck-grid.no-foot .deck-slot-empty {
+  min-height: calc(var(--deck-tile-w, 200px) * 680 / 488 + 26px);
 }
 .deck-grid.is-art .deck-slot-empty,
 .deck-grid.is-compact .deck-slot-empty {
@@ -1315,6 +1321,59 @@ html.notch-full-screen .tabs a {
 }
 .deck-grid.is-art .deck-slot-empty {
   min-height: calc(var(--deck-tile-w) * 680 / 488 + 12px);
+}
+/* A small tile's card status (DeckGrid.tsx StatusDots): with the foot gone,
+   a row of marks under the art, in the cell's bottom padding, which grows to
+   15px to hold it. A dot is the original, a dash one goal DPI, in the
+   badges' colours. It hangs off .deck-tile-ov, the art's own box, and is
+   taller than its marks so the tooltip has something to catch. */
+.deck-grid.has-status .deck-cell {
+  padding-bottom: 15px;
+}
+.deck-grid.is-compact.has-status .deck-slot-empty {
+  min-height: calc(var(--deck-tile-w) * 680 / 488 + 23px);
+}
+.deck-grid.is-art.has-status .deck-slot-empty {
+  min-height: calc(var(--deck-tile-w) * 680 / 488 + 21px);
+}
+.deck-status {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 15px;
+  padding: 0 8px;
+  pointer-events: auto;
+  cursor: default;
+}
+.deck-status-dot,
+.deck-status-dash {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--border-strong);
+}
+.deck-status-dash {
+  width: 14px;
+}
+.deck-grid.is-art .deck-status-dash {
+  width: 10px;
+}
+.deck-status .is-done {
+  background: var(--ok);
+}
+.deck-status .is-pending {
+  background: #d9a514;
+}
+.deck-status .is-running {
+  background: var(--run);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+.deck-status .is-failed {
+  background: var(--err);
 }
 /* The rest of the last page: where the next copies would print. Beside a
    card a slot stretches to that card's row; a row with no cards has nothing

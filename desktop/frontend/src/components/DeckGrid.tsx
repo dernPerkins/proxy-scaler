@@ -40,6 +40,11 @@
 //     own button (the original's downloads, a goal DPI's upscales just that
 //     DPI) — and the eye, which opens every version of the card in a modal
 //     (CardImagesModal.tsx), so no tile ever changes size while you read one;
+//   · at the sizes that hide the foot, that coverage as a row of marks under
+//     the art instead (StatusDots): a dot for the original, a dash per goal
+//     DPI, in the badges' colours, with the words in its tooltip. The tab
+//     bar's Show/Hide Card Status hides it — and, at the larger sizes, the
+//     whole foot: the card's status is everything under its art;
 //   · Flip turns that one copy over: a double-faced card to its other face
 //     (whatever the PDF tab pairs), any other card to the back it prints
 //     with, resolved as the swatch resolves it. The button stays lit while
@@ -176,6 +181,9 @@ export interface DeckGridProps {
   /** Which parts of the tile show at this size: just the card, on tight
    *  ("art") or medium ("compact") padding, or the card and its foot. */
   tileLayout: TileLayout;
+  /** The tab bar's Hide Card Status: no dots under a small tile, no foot
+   *  under a large one. */
+  statusHidden: boolean;
 }
 
 export default function DeckGrid(props: DeckGridProps) {
@@ -338,7 +346,10 @@ export default function DeckGrid(props: DeckGridProps) {
                 </header>
                 <div
                   className={
-                    "deck-grid" + (props.tileLayout !== "full" ? ` is-${props.tileLayout}` : "")
+                    "deck-grid" +
+                    (props.tileLayout !== "full" ? ` is-${props.tileLayout}` : "") +
+                    (props.tileLayout !== "full" && !props.statusHidden ? " has-status" : "") +
+                    (props.tileLayout === "full" && props.statusHidden ? " no-foot" : "")
                   }
                   style={{ "--deck-cols": cols, "--deck-tile-w": `${props.tileWidth}px` } as CSSProperties}
                 >
@@ -667,6 +678,7 @@ function SortableCell(props: {
             (bottom-left) live here, on hover, so every card size has them —
             the smaller sizes hide the foot. */}
         <span className="deck-tile-ov">
+          {p.tileLayout !== "full" && !p.statusHidden && <StatusDots c={c} model={p.model} />}
           <button
             type="button"
             className="btn-sm icon-button deck-tile-flip deck-reveal"
@@ -1210,6 +1222,51 @@ function CoverageBadges({
     },
   ].sort((a, b) => a.dpi - b.dpi);
   return <span className="deck-badges">{badges.map((b) => b.el)}</span>;
+}
+
+/** The same coverage for a tile too small for its foot: a row of marks under
+ *  the art, in the cell's own padding, so nothing sits on the card. A dot is
+ *  the original, a dash is one goal DPI at the selected model, lowest first;
+ *  the colours are the badges'. Marks only — the jobs stay in the right-click
+ *  menu — with each one's state spelled out in the row's tooltip. */
+function StatusDots({ c, model }: { c: CardCoverage; model: string }) {
+  const name = modelDisplayName(model);
+  const faceDpis = [...new Set(c.originalDpis.filter((d): d is number => d != null))].sort(
+    (a, b) => a - b,
+  );
+  const cls = (cover: Cover) =>
+    ({ done: "is-done", running: "is-running", pending: "is-pending", failed: "is-failed", none: "" })[cover];
+  const targets = [...c.targets].sort((a, b) => a.dpi - b.dpi);
+  const lines = [
+    `Original${faceDpis.length ? ` · ${faceDpis.join(" · ")} DPI` : ""}: ${
+      { done: "Downloaded", running: "Downloading", pending: "Queued", failed: "Failed", none: "Not Downloaded Yet" }[
+        c.original
+      ]
+    }`,
+    ...targets.map(
+      (t) =>
+        `${t.dpi} DPI · ${name}: ${
+          { done: "Upscaled", running: "Upscaling", pending: "Queued", failed: "Failed", none: "Not Generated Yet" }[
+            t.cover
+          ]
+        }`,
+    ),
+  ];
+  return (
+    <span
+      className="deck-status"
+      title={lines.join("\n")}
+      role="img"
+      aria-label={lines.join(", ")}
+      // It sits in the art's click area: a click here isn't one on the card.
+      onClick={(e) => e.stopPropagation()}
+    >
+      <i className={`deck-status-dot ${cls(c.original)}`} />
+      {targets.map((t) => (
+        <i key={t.dpi} className={`deck-status-dash ${cls(t.cover)}`} />
+      ))}
+    </span>
+  );
 }
 
 interface MenuAction {

@@ -156,10 +156,12 @@ export type ImportArtSource = "scryfall" | "mpc";
  *  to a row (see components/DeckGrid.tsx). */
 export type DeckViewMode = "row" | "grid";
 
-export type DecklistPanel = "sidebar" | "add_cards";
+export type DecklistPanel = "sidebar" | "add_cards" | "card_status";
 export interface DecklistPanels {
   sidebar_hidden: boolean;
   add_cards_hidden: boolean;
+  /** The Grid view's card status: a small tile's dots, a large one's foot. */
+  card_status_hidden: boolean;
 }
 
 /** One display, as display_size.rs reports it. */

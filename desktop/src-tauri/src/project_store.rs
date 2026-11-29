@@ -2929,20 +2929,26 @@ pub fn set_deck_view_mode(app: AppHandle, mode: String) -> Result<(), String> {
 // Cards box, to give the deck the room. Remembered across restarts like the
 // view mode above: an app preference about how the tab is laid out, not a
 // project setting. Absent (or anything but "1") means shown.
+//
+// The Grid view's card status (a small tile's dots, a large tile's foot)
+// is hidden the same way from the tab bar, and kept here with them.
 
 const DECKLIST_SIDEBAR_HIDDEN_KEY: &str = "decklist_sidebar_hidden";
 const DECKLIST_ADD_CARDS_HIDDEN_KEY: &str = "decklist_add_cards_hidden";
+const DECKLIST_CARD_STATUS_HIDDEN_KEY: &str = "decklist_card_status_hidden";
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct DecklistPanels {
     sidebar_hidden: bool,
     add_cards_hidden: bool,
+    card_status_hidden: bool,
 }
 
 fn decklist_panel_key(panel: &str) -> Result<&'static str, String> {
     match panel {
         "sidebar" => Ok(DECKLIST_SIDEBAR_HIDDEN_KEY),
         "add_cards" => Ok(DECKLIST_ADD_CARDS_HIDDEN_KEY),
+        "card_status" => Ok(DECKLIST_CARD_STATUS_HIDDEN_KEY),
         _ => Err(format!("Unknown Decklist panel {panel:?}")),
     }
 }
@@ -2954,6 +2960,7 @@ fn read_decklist_panels(conn: &Connection) -> Result<DecklistPanels, String> {
     Ok(DecklistPanels {
         sidebar_hidden: hidden(DECKLIST_SIDEBAR_HIDDEN_KEY)?,
         add_cards_hidden: hidden(DECKLIST_ADD_CARDS_HIDDEN_KEY)?,
+        card_status_hidden: hidden(DECKLIST_CARD_STATUS_HIDDEN_KEY)?,
     })
 }
 
@@ -4429,18 +4436,24 @@ mod tests {
     #[test]
     fn decklist_panels_roundtrip_and_default_to_shown() {
         let conn = test_conn();
-        let shown = DecklistPanels { sidebar_hidden: false, add_cards_hidden: false };
+        let shown =
+            DecklistPanels { sidebar_hidden: false, add_cards_hidden: false, card_status_hidden: false };
         assert_eq!(read_decklist_panels(&conn).expect("default"), shown);
         write_decklist_panel_hidden(&conn, "sidebar", true).expect("hide sidebar");
         assert_eq!(
             read_decklist_panels(&conn).expect("sidebar hidden"),
-            DecklistPanels { sidebar_hidden: true, add_cards_hidden: false }
+            DecklistPanels { sidebar_hidden: true, add_cards_hidden: false, card_status_hidden: false }
         );
         write_decklist_panel_hidden(&conn, "add_cards", true).expect("hide add cards");
         write_decklist_panel_hidden(&conn, "sidebar", false).expect("show sidebar");
         assert_eq!(
             read_decklist_panels(&conn).expect("add cards hidden"),
-            DecklistPanels { sidebar_hidden: false, add_cards_hidden: true }
+            DecklistPanels { sidebar_hidden: false, add_cards_hidden: true, card_status_hidden: false }
+        );
+        write_decklist_panel_hidden(&conn, "card_status", true).expect("hide card status");
+        assert_eq!(
+            read_decklist_panels(&conn).expect("card status hidden"),
+            DecklistPanels { sidebar_hidden: false, add_cards_hidden: true, card_status_hidden: true }
         );
         assert!(write_decklist_panel_hidden(&conn, "tabs", true).is_err());
     }
