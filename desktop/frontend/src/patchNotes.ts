@@ -23,6 +23,28 @@ export interface PatchNotesEntry {
 
 export const PATCH_NOTES: PatchNotesEntry[] = [
   {
+    version: "0.6.0",
+    date: "November 2026",
+    notes: [
+      "Grid view - the Decklist now opens as a grid of card art laid out the way your sheets print, following the PDF tab's settings. Click a card to open the art picker, right-click it for everything else (Change Printing, MPC Fill Art, Card Back, Show Images, Download Original, Upscale, add or remove a copy). The switch beside Sort goes back to Row, the old one-row-per-card view, and your choice is remembered.",
+      "Drag to order - drag any copy in the Grid to where you want it to print, across pages too. That becomes the Manual sort, which the PDF and ZIP tabs print and export in.",
+      "Sort by more - Manual, Name, Type, Mana Value, Color, Rarity or Set, with an arrow beside the sort to flip between ascending and descending.",
+      "Card size - pinch, or press Ctrl+Plus and Ctrl+Minus (Cmd on a Mac), to resize the Grid's cards; hover the zoom in the corner for a slider. Actual shows cards at their real printed size when the app can read your screen's dimensions, and Calibrate sets it against a real card held up to the screen when it can't.",
+      "Status at a glance - badges on each Grid card show its original and each goal DPI at the selected model; click a grey badge to download or upscale just that one. Small cards show status dots instead, and the Status section under cards can be hidden from the tab bar. A ring at the top of the Decklist shows how much of the deck is ready to print, with a breakdown per DPI when you click it.",
+      "Back Cards - put a different card on a card's back: a token, any Scryfall printing, MPC Fill art or your own image. The art picker now has a Front | Back switch with the same sources on both sides, plus Backs (Universal, Blank or one from your Back library) on the Back. With back printing on and pairing off, a Back Card prints as a card of its own after its front, the same as a double-faced card's other side. Needs a 0.6.0 generation server.",
+      "Double-faced cards show their other side as its own card in the Grid whenever your PDF settings will print it that way. Flip, in the lower-left corner of a card, shows that copy's back, and backs get their own border so they're easy to tell apart.",
+      "Tokens Only - a switch in Add Cards (Ctrl+T, Cmd on a Mac) that makes Search, List imports and the command palette find tokens instead of real cards of the same name.",
+      "PDF tab - cards that can't print yet now come with Download and Upscale buttons right there, and Generate offers to download the missing originals first or print what you have.",
+      "More room - hide the Decklist's sidebar (Ctrl+B) or the Add Cards box (Ctrl+I), by shortcut or with the buttons at the end of the tab bar. Ctrl+P jumps to the PDF tab and Ctrl+E to ZIP. Cmd on a Mac for all of these.",
+      "macOS: View -> Toggle True Full Screen (Cmd+Shift+F) fills the whole display, hiding the menu bar and Dock entirely.",
+      "Tutorials and tooltips now write shortcuts the way your OS does.",
+      "The art picker opens on the source the card's art actually came from (Scryfall, MPC Fill or Custom), and your own images show their bleed correctly in the picker and the Grid.",
+      "Upscaling a card whose original isn't downloaded yet now shows the download as its own task.",
+      "Fixed: cards missing from the local card database when imported now get their thumbnails once they resolve.",
+      "Fixed: downloading 300 DPI originals could make a double-faced card's other side disappear from the list.",
+    ],
+  },
+  {
     version: "0.5.0",
     date: "October 2026",
     notes: [
