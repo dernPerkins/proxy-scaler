@@ -134,6 +134,7 @@ def test_child_command_not_frozen_uses_module_flag(monkeypatch) -> None:
     # Debug Mode appends uvicorn's --log-level (tests/test_debuglog.py);
     # pinned off so a PROXY_SCALER_DEBUG=1 shell doesn't fail this.
     monkeypatch.setattr(debuglog, "DEBUG", False)
+    monkeypatch.setattr(debuglog, "LEVEL", "off")
     assert supervisor._child_command("worker") == [
         sys.executable,
         "-u",

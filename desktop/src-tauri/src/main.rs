@@ -173,21 +173,22 @@ async fn start_local_server(
     // server-app/src/main.rs's own spawn call already avoids this way).
     let port_arg = LOCAL_PORT.to_string();
     let debug = debug_log::is_enabled();
+    let level = debug_log::level_env();
     debug_log::line(
         "app",
         &format!(
-            "starting local server: {} --port {port_arg} --hold-worker{}",
+            "starting local server: {} --port {port_arg} --hold-worker (PROXY_SCALER_DEBUG={level})",
             exe_path.display(),
-            if debug { " (PROXY_SCALER_DEBUG=1)" } else { "" }
         ),
     );
     let mut command = app.shell().command(&exe_path);
     if debug {
-        // Debug Mode: the Python side logs verbosely to stderr, which the
-        // reader loop below copies into the log file. Read at spawn, so
-        // turning Debug Mode on mid-session takes effect on the next
-        // server start (the toggle's hint says to restart the app).
-        command = command.env("PROXY_SCALER_DEBUG", "1");
+        // Debug Mode: the Python side logs to stderr at the chosen Log
+        // Level ("errors" / "everything"), which the reader loop below
+        // copies into the log file. Read at spawn, so a change made
+        // mid-session takes effect on the next server start (the
+        // settings hint says to restart the app).
+        command = command.env("PROXY_SCALER_DEBUG", level);
     }
     let (mut rx, child) = command
         // Explicit, not assumed: see LOCAL_PORT's own comment above for
@@ -890,6 +891,8 @@ fn main() {
             stop_local_server,
             debug_log::get_debug_mode,
             debug_log::set_debug_mode,
+            debug_log::get_debug_log_level,
+            debug_log::set_debug_log_level,
             debug_log::open_log_folder,
             debug_log::debug_log_frontend,
             pick_save_path,

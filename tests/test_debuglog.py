@@ -1,4 +1,5 @@
-"""Tests for debuglog.py: the opt-in Debug Mode logging (PROXY_SCALER_DEBUG=1).
+"""Tests for debuglog.py: the opt-in Debug Mode logging (PROXY_SCALER_DEBUG=
+"everything" / "errors", or "1" for everything).
 
 DEBUG is read once at import, so the level/format checks run a fresh
 interpreter per case rather than poking a module this test process has
@@ -98,10 +99,59 @@ def test_setup_with_env_var_logs_debug_and_header() -> None:
 
 
 def test_setup_ignores_other_env_values() -> None:
-    """Only exactly "1" turns it on, matching what the app sets."""
+    """Only "1", "everything" and "errors" mean anything; the app sends
+    one of the last two."""
     proc = _run_setup_script("true")
     assert proc.returncode == 0, proc.stderr
     assert [m["message"] for m in _parsed_lines(proc.stderr)] == ["warning line"]
+
+
+def test_everything_is_the_same_as_the_original_switch() -> None:
+    proc = _run_setup_script("everything")
+    assert proc.returncode == 0, proc.stderr
+    lines = _parsed_lines(proc.stderr)
+    assert [m["message"] for m in lines[-3:]] == ["debug line", "info line", "warning line"]
+
+
+def test_only_errors_logs_warnings_and_one_header_line() -> None:
+    """The app's "Only Errors" Log Level: nothing below WARNING, but each
+    process still names itself once so a short log can be placed."""
+    proc = _run_setup_script("errors")
+    assert proc.returncode == 0, proc.stderr
+    lines = _parsed_lines(proc.stderr)
+    assert [m["level"] for m in lines] == ["WARNING", "WARNING"]
+    header, warning = lines
+    assert header["message"].startswith("debug logging (errors only): role=probe-test")
+    from proxy_scaler import __version__
+
+    assert f"version={__version__}" in header["message"]
+    assert warning["message"] == "warning line"
+
+
+@pytest.mark.parametrize(
+    ("value", "level", "uvicorn"),
+    [
+        ("everything", "everything", "debug"),
+        ("1", "everything", "debug"),
+        ("errors", "errors", "warning"),
+        ("true", "off", None),
+        (None, "off", None),
+    ],
+)
+def test_level_parsing_and_uvicorn_level(monkeypatch, value, level, uvicorn) -> None:
+    parsed = debuglog._parse_level(value)
+    assert parsed == level
+    monkeypatch.setattr(debuglog, "LEVEL", parsed)
+    monkeypatch.setattr(debuglog, "DEBUG", parsed == "everything")
+    assert debuglog.uvicorn_log_level() == uvicorn
+
+
+def test_child_command_api_uses_warning_level_for_only_errors(monkeypatch) -> None:
+    monkeypatch.setattr(supervisor, "IS_FROZEN", False)
+    monkeypatch.setattr(debuglog, "LEVEL", "errors")
+    monkeypatch.setattr(debuglog, "DEBUG", False)
+    cmd = supervisor._child_command("api", ["--host", "127.0.0.1", "--port", "8000"])
+    assert cmd[-2:] == ["--log-level", "warning"]
 
 
 @pytest.fixture
@@ -168,6 +218,7 @@ def test_child_command_api_adds_uvicorn_debug_log_level(monkeypatch) -> None:
     assert "--log-level" not in supervisor._child_command("worker")
 
     monkeypatch.setattr(debuglog, "DEBUG", False)
+    monkeypatch.setattr(debuglog, "LEVEL", "off")
     assert "--log-level" not in supervisor._child_command("api")
 
 

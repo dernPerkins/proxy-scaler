@@ -28,10 +28,40 @@ import sys
 import time
 
 DEBUG_ENV_VAR = "PROXY_SCALER_DEBUG"
+
+
+def _parse_level(value: str | None) -> str:
+    """The App Settings Log Level, as the desktop app passes it:
+    "everything" (or "1", the original dev switch) is verbose, "errors"
+    keeps only warnings, errors and crash output, and anything else is
+    Debug Mode off."""
+    if value in ("1", "everything"):
+        return "everything"
+    if value == "errors":
+        return "errors"
+    return "off"
+
+
 # Read once at import: a process's debug mode is fixed by how it was
-# spawned. Callers that branch on it read `debuglog.DEBUG` at call time
-# (never `from .debuglog import DEBUG`), so tests can monkeypatch it.
-DEBUG = os.environ.get(DEBUG_ENV_VAR) == "1"
+# spawned. Callers that branch on these read `debuglog.DEBUG` / `.LEVEL`
+# at call time (never `from .debuglog import DEBUG`), so tests can
+# monkeypatch them.
+LEVEL = _parse_level(os.environ.get(DEBUG_ENV_VAR))
+# The verbose level: every existing "say more in Debug Mode" check means
+# Everything, not Only Errors.
+DEBUG = LEVEL == "everything"
+
+
+def uvicorn_log_level() -> str | None:
+    """uvicorn's own log level for this process. Everything: "debug", so
+    every request is logged. Only Errors: "warning", which drops the
+    per-request access lines and startup chatter. Off: None, uvicorn's
+    default, exactly as before Debug Mode existed."""
+    if DEBUG:
+        return "debug"
+    if LEVEL == "errors":
+        return "warning"
+    return None
 
 FORMAT = "%(asctime)s %(levelname)s [{role}:%(threadName)s] %(name)s: %(message)s"
 
@@ -88,6 +118,20 @@ def setup(role: str) -> None:
     root = logging.getLogger()
     root.addHandler(handler)
     root.setLevel(logging.DEBUG if DEBUG else logging.WARNING)
+    if LEVEL == "errors":
+        # Only Errors still names each process once, so a short log can
+        # be matched to a version and a machine. WARNING because that is
+        # the lowest level this mode lets through.
+        from . import __version__
+
+        logging.getLogger(__name__).warning(
+            "debug logging (errors only): role=%s pid=%s version=%s platform=%s frozen=%s",
+            role,
+            os.getpid(),
+            __version__,
+            platform.platform(),
+            bool(getattr(sys, "frozen", False)),
+        )
     if not DEBUG:
         return
     for name in _QUIET_LOGGERS:

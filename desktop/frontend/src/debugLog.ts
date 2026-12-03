@@ -11,14 +11,19 @@
 import { isTauri } from "./tauri";
 
 let enabled = false;
+let everything = false;
 
 export type DebugLevel = "error" | "warn" | "info";
+/** App Settings → Log Level. Only Errors is the default and what users
+ *  are asked for first. */
+export type DebugLogLevel = "errors" | "everything";
 
 /** Loads the saved setting once at startup. Safe to call outside Tauri. */
 export async function initDebugLog(): Promise<void> {
   if (!isTauri()) return;
   try {
     enabled = await rawInvoke<boolean>("get_debug_mode");
+    everything = (await rawInvoke<DebugLogLevel>("get_debug_log_level")) === "everything";
   } catch {
     enabled = false;
   }
@@ -34,13 +39,23 @@ export async function setDebugMode(next: boolean): Promise<void> {
   enabled = next;
 }
 
+export async function getDebugLogLevel(): Promise<DebugLogLevel> {
+  return rawInvoke<DebugLogLevel>("get_debug_log_level");
+}
+
+export async function setDebugLogLevel(level: DebugLogLevel): Promise<void> {
+  await rawInvoke<void>("set_debug_log_level", { level });
+  everything = level === "everything";
+}
+
 export async function openLogFolder(): Promise<void> {
   await rawInvoke<void>("open_log_folder");
 }
 
 /** Fire-and-forget: never throws and never waits. */
 export function logToApp(level: DebugLevel, message: string): void {
-  if (!enabled || !isTauri()) return;
+  // Only Errors drops "info" in Rust too; skipping it here saves the call.
+  if (!enabled || !isTauri() || (level === "info" && !everything)) return;
   void rawInvoke<void>("debug_log_frontend", { level, message }).catch(() => {});
 }
 

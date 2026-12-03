@@ -5,11 +5,19 @@
 // settings, danger zone) stays in the Decklist sidebar, so switching
 // servers updates it where the user expects.
 import { useEffect, useState } from "react";
-import { getDebugMode, openLogFolder, setDebugMode } from "../debugLog";
+import {
+  type DebugLogLevel,
+  getDebugLogLevel,
+  getDebugMode,
+  openLogFolder,
+  setDebugLogLevel,
+  setDebugMode,
+} from "../debugLog";
 import { useImageCacheSetting } from "../imageOrigin";
 import { isTauri } from "../tauri";
 import { getUpdateCheckEnabled, setUpdateCheckEnabled } from "../update";
 import ModalOverlay from "./ModalOverlay";
+import SelectMenu from "./SelectMenu";
 
 // The off switch for the boot-time update check (UpdatePrompt.tsx reads
 // the same setting before calling check_for_update). Tauri-only: in a
@@ -67,16 +75,22 @@ function ImageCacheToggle() {
 }
 
 // Debug Mode: writes a log file for troubleshooting (see debug_log.rs and
-// debugLog.ts). Off by default. Rust starts writing the moment it's
-// switched on; the local server's own verbose logging is decided when the
-// server starts, hence "restart the app" in the hint.
+// debugLog.ts). Off by default. Log Level picks how much goes in it: Only
+// Errors (the default, what users are asked for first) or Everything.
+// Rust applies a change at once to its own and the frontend's lines; the
+// local server's level is decided when the server starts, hence "restart
+// the app" in the hint.
 function DebugModeToggle() {
   const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [level, setLevel] = useState<DebugLogLevel>("errors");
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     getDebugMode()
       .then(setEnabled)
       .catch(() => setEnabled(false));
+    getDebugLogLevel()
+      .then(setLevel)
+      .catch(() => {});
   }, []);
   if (!isTauri()) return null;
   return (
@@ -98,9 +112,33 @@ function DebugModeToggle() {
         />
         Debug Mode
       </label>
+      {enabled && (
+        <div className="field">
+          <span>Log Level</span>
+          <SelectMenu
+            ariaLabel="Log Level"
+            options={[
+              { value: "errors", label: "Only Errors" },
+              { value: "everything", label: "Everything" },
+            ]}
+            value={level}
+            onChange={(value) => {
+              const next = value as DebugLogLevel;
+              const previous = level;
+              setLevel(next);
+              setError(null);
+              setDebugLogLevel(next).catch((err: unknown) => {
+                setLevel(previous);
+                setError(String(err));
+              });
+            }}
+          />
+        </div>
+      )}
       <p className="hint">
-        Writes a detailed log file to help track down problems. Turn on, restart the app,
-        reproduce the problem, then send the newest file from the log folder.
+        Writes a log file to help track down problems. Turn on, choose a log level, restart the
+        app, reproduce the problem, then send the newest file from the log folder. Use Everything
+        only if asked.
       </p>
       <div>
         <button

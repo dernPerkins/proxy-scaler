@@ -135,12 +135,13 @@ def _child_command(role: str, extra_args: list[str] | None = None) -> list[str]:
         return [sys.executable, "-u", "-m", "proxy_scaler.worker"]
     if role == "api":
         cmd = [sys.executable, "-m", "uvicorn", "proxy_scaler.api:app", *extra_args]
-        if debuglog.DEBUG:
+        uvicorn_level = debuglog.uvicorn_log_level()
+        if uvicorn_level is not None:
             # uvicorn's own loggers (startup, request errors, the access
             # log) are configured by uvicorn, not by debuglog.setup. A
             # frozen api role gets the same via uvicorn.run's log_level in
             # frozen_main, which reads the inherited env var itself.
-            cmd += ["--log-level", "debug"]
+            cmd += ["--log-level", uvicorn_level]
         return cmd
     if role == "device-probe":
         # faulthandler: a GPU driver crashing this child should still say
@@ -789,8 +790,9 @@ def frozen_main() -> int:
                 fastapi_app,
                 host=host,
                 port=port,
-                # None keeps uvicorn's default (info) exactly as before.
-                log_level="debug" if debuglog.DEBUG else None,
+                # None (Debug Mode off) keeps uvicorn's default (info)
+                # exactly as before.
+                log_level=debuglog.uvicorn_log_level(),
             )
             return 0
         print(f"unknown role: {role!r}", file=sys.stderr)

@@ -13,7 +13,8 @@
 // faulthandler tracebacks and uvicorn's output), frontend errors via
 // `debug_log_frontend`, and this process's own lifecycle notes and panics.
 // Python never opens a log file of its own; with Debug Mode on it is
-// spawned with PROXY_SCALER_DEBUG=1 and just says more on stderr.
+// spawned with PROXY_SCALER_DEBUG=<log level> and decides from it how much
+// to say on stderr (see the Log Level setting below).
 //
 // Files land in the app data folder's logs/ — never the install folder,
 // which is Program Files on Windows (not writable without admin) and the
@@ -34,6 +35,12 @@ use tauri_plugin_shell::ShellExt;
 use crate::project_store::{open_db, read_app_setting_pub, write_app_setting_pub};
 
 const SETTING_KEY: &str = "debug_mode";
+// "errors" (the default, and what a missing or unknown value reads as) or
+// "everything". Only Errors is what users get asked for first; Everything
+// adds every request and the server's DEBUG detail.
+const LEVEL_SETTING_KEY: &str = "debug_log_level";
+const LEVEL_ERRORS: &str = "errors";
+const LEVEL_EVERYTHING: &str = "everything";
 const LOG_DIR_NAME: &str = "logs";
 const FILE_PREFIX: &str = "proxy-scaler-";
 const FILE_SUFFIX: &str = ".log";
@@ -65,9 +72,42 @@ impl LogFile {
 // a lock held across an await) just to append a line.
 static LOG: Mutex<Option<LogFile>> = Mutex::new(None);
 static ENABLED: AtomicBool = AtomicBool::new(false);
+// The Log Level setting: false = Only Errors, true = Everything.
+static EVERYTHING: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn is_enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
+}
+
+/// What the sidecar gets as PROXY_SCALER_DEBUG: debuglog.py decides from
+/// it how much the server says (errors only, or DEBUG plus every request).
+pub(crate) fn level_env() -> &'static str {
+    if EVERYTHING.load(Ordering::Relaxed) {
+        LEVEL_EVERYTHING
+    } else {
+        LEVEL_ERRORS
+    }
+}
+
+/// A stored setting value, read leniently: anything but "everything" is
+/// Only Errors, the smaller and safer of the two.
+fn parse_level(value: Option<&str>) -> bool {
+    value == Some(LEVEL_EVERYTHING)
+}
+
+fn level_label(everything: bool) -> &'static str {
+    if everything {
+        "Everything"
+    } else {
+        "Only Errors"
+    }
+}
+
+/// Whether a frontend message at `level` belongs in the log. Only Errors
+/// keeps errors and warnings and drops the "info" narration (connecting,
+/// server ready, ...).
+fn keeps_frontend_level(level: &str, everything: bool) -> bool {
+    everything || level != "info"
 }
 
 fn log_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -151,6 +191,7 @@ fn header(app: &AppHandle) -> String {
          App version: {}\n\
          OS: {} {} ({})\n\
          GPU variant: {}\n\
+         Log level: {}\n\
          App data folder: {}\n\
          Opened: {}",
         app.package_info().version,
@@ -158,6 +199,7 @@ fn header(app: &AppHandle) -> String {
         std::env::consts::ARCH,
         std::env::consts::FAMILY,
         crate::update::gpu_variant(),
+        level_label(EVERYTHING.load(Ordering::Relaxed)),
         data_dir,
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S %:z"),
     )
@@ -233,6 +275,11 @@ pub(crate) fn init(app: &AppHandle) {
         line("app:panic", &info.to_string());
         previous(info);
     }));
+    // Before enable(), so the header names the right level.
+    match read_level(app) {
+        Ok(everything) => EVERYTHING.store(everything, Ordering::Relaxed),
+        Err(e) => eprintln!("debug log: couldn't read the Log Level setting: {e}"),
+    }
     match setting_enabled(app) {
         Ok(true) => {
             if let Err(e) = enable(app) {
@@ -264,6 +311,33 @@ pub fn set_debug_mode(app: AppHandle, enabled: bool) -> Result<(), String> {
     }
 }
 
+fn read_level(app: &AppHandle) -> Result<bool, String> {
+    let conn = open_db(app)?;
+    Ok(parse_level(read_app_setting_pub(&conn, LEVEL_SETTING_KEY)?.as_deref()))
+}
+
+/// "errors" or "everything".
+#[tauri::command]
+pub fn get_debug_log_level(app: AppHandle) -> Result<String, String> {
+    Ok(if read_level(&app)? { LEVEL_EVERYTHING } else { LEVEL_ERRORS }.to_string())
+}
+
+/// Saves the Log Level and applies it at once to this process's own lines
+/// and the frontend's. The server's level is fixed when it starts, like
+/// Debug Mode itself.
+#[tauri::command]
+pub fn set_debug_log_level(app: AppHandle, level: String) -> Result<(), String> {
+    if level != LEVEL_ERRORS && level != LEVEL_EVERYTHING {
+        return Err(format!("unknown log level: {level}"));
+    }
+    let conn = open_db(&app)?;
+    write_app_setting_pub(&conn, LEVEL_SETTING_KEY, &level)?;
+    let everything = level == LEVEL_EVERYTHING;
+    EVERYTHING.store(everything, Ordering::Relaxed);
+    line("app", &format!("Log level: {}", level_label(everything)));
+    Ok(())
+}
+
 #[tauri::command]
 pub fn open_log_folder(app: AppHandle) -> Result<(), String> {
     let dir = log_dir(&app)?;
@@ -289,6 +363,9 @@ pub fn debug_log_frontend(level: String, message: String) {
         .take(12)
         .collect();
     let level = if level.is_empty() { "info".to_string() } else { level };
+    if !keeps_frontend_level(&level, EVERYTHING.load(Ordering::Relaxed)) {
+        return;
+    }
     let message: String = if message.chars().count() > MAX_FRONTEND_MESSAGE_CHARS {
         let cut: String = message.chars().take(MAX_FRONTEND_MESSAGE_CHARS).collect();
         format!("{cut}… (truncated)")
@@ -339,6 +416,23 @@ mod tests {
                 "2026-12-02 13:20:59.123 [server:err]   File \"x.py\"",
             ]
         );
+    }
+
+    #[test]
+    fn anything_but_everything_reads_as_only_errors() {
+        assert!(parse_level(Some("everything")));
+        assert!(!parse_level(Some("errors")));
+        assert!(!parse_level(Some("Everything")));
+        assert!(!parse_level(Some("1")));
+        assert!(!parse_level(None));
+    }
+
+    #[test]
+    fn only_errors_drops_frontend_info_but_keeps_warnings_and_errors() {
+        assert!(!keeps_frontend_level("info", false));
+        assert!(keeps_frontend_level("warn", false));
+        assert!(keeps_frontend_level("error", false));
+        assert!(keeps_frontend_level("info", true));
     }
 
     #[test]
