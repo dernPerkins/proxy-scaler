@@ -603,3 +603,153 @@ def test_supervisor_reaches_ready_without_a_console(tmp_path: Path) -> None:
                 proc.kill()
                 proc.wait(timeout=10)
         proc.stdout.close()
+
+
+# --- the worker's recycle exit, through the real monitor loop ----------------
+
+
+class _FakeChild:
+    """A child whose poll() walks a fixed script, then holds the last value."""
+
+    def __init__(self, polls: list[int | None]):
+        self._polls = list(polls)
+        self.pid = 4242
+
+    def poll(self):
+        return self._polls.pop(0) if len(self._polls) > 1 else self._polls[0]
+
+
+def _run_monitor(monkeypatch, tmp_path: Path, worker_exits: list[int]) -> tuple[int, list[str]]:
+    """Run supervisor.main() with fake children: the API never exits, and
+    each spawned worker exits with the next code in `worker_exits`. Returns
+    main's exit code and the roles spawned, in order."""
+    spawned: list[str] = []
+    exits = iter(worker_exits)
+
+    def fake_spawn(cmd, *, env=None):
+        role = "worker" if "worker" in " ".join(cmd) else "api"
+        spawned.append(role)
+        return _FakeChild([None]) if role == "api" else _FakeChild([None, next(exits)])
+
+    monkeypatch.setattr(supervisor, "_spawn", fake_spawn)
+    monkeypatch.setattr(supervisor, "_wait_for_health", lambda *a, **k: True)
+    monkeypatch.setattr(supervisor, "_create_job_object", lambda: None)
+    monkeypatch.setattr(supervisor, "_terminate", lambda proc, **k: None)
+    monkeypatch.setattr(supervisor, "POLL_INTERVAL_S", 0.01)
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    code = supervisor.main(
+        db_path=tmp_path / "test.db",
+        worker_lock_path=tmp_path / "worker.lock",
+        watch_stdin=False,
+    )
+    return code, spawned
+
+
+def test_worker_recycle_exit_respawns_without_shutting_down(monkeypatch, tmp_path, capsys):
+    """Exit 75 is the worker asking for a fresh process (DirectML memory),
+    not a crash: a new worker starts and the server stays up. The second
+    worker's exit 1 (nothing running) is what finally ends this run."""
+    code, spawned = _run_monitor(monkeypatch, tmp_path, [supervisor.WORKER_RECYCLE_EXIT_CODE, 1])
+    assert spawned == ["api", "worker", "worker"]
+    assert code == 1
+    assert "worker restarting to release GPU memory." in capsys.readouterr().err
+
+
+def test_a_crash_code_instead_of_75_shuts_the_server_down(monkeypatch, tmp_path, capsys):
+    """Why the recycle exit code has to survive process teardown: ncnn's
+    Vulkan instance crashing at exit turned 75 into 0xC0000409, and with
+    no task running that reads as a fatal worker crash."""
+    code, spawned = _run_monitor(monkeypatch, tmp_path, [0xC0000409])
+    assert spawned == ["api", "worker"]
+    assert code == 0xC0000409
+    assert "worker exited unexpectedly" in capsys.readouterr().err
+
+
+# --- children's output reaches the supervisor's own streams ------------------
+
+
+def test_std_streams_for_child_skips_streams_without_a_real_handle(monkeypatch, tmp_path):
+    import io
+
+    with (tmp_path / "out.log").open("w") as real:
+        monkeypatch.setattr(sys, "stdout", real)
+        monkeypatch.setattr(sys, "stderr", io.StringIO())  # no fileno()
+        assert supervisor._std_streams_for_child() == {"stdout": real}
+    monkeypatch.setattr(sys, "stdout", None)
+    assert "stdout" not in supervisor._std_streams_for_child()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="CREATE_NO_WINDOW is Windows-only")
+def test_childrens_output_reaches_the_pipe_the_desktop_app_reads(tmp_path: Path) -> None:
+    """Spawned the way Tauri spawns the sidecar (no console, stdout/stderr
+    piped), with Debug Mode on Only Errors. Each child names itself once
+    with a "debug logging (errors only): role=…" line on stderr. Before
+    _spawn handed children its own handles, those lines went to each
+    child's hidden console: the app's log held the supervisor's lines only,
+    so a child's crash traceback could never reach it."""
+    import queue
+    import threading
+
+    port = supervisor.DEFAULT_PORT + 1 + (os.getpid() % 1000)
+    env = dict(os.environ)
+    env["PROXY_SCALER_SERVER_HOST"] = "127.0.0.1"
+    env["PROXY_SCALER_SERVER_PORT"] = str(port)
+    env["PROXY_SCALER_DB_PATH"] = str(tmp_path / "test.db")
+    env["PROXY_SCALER_WORKER_LOCK_PATH"] = str(tmp_path / "worker.lock")
+    env[debuglog.DEBUG_ENV_VAR] = "errors"
+
+    proc = subprocess.Popen(
+        [sys.executable, "-u", "-m", "proxy_scaler.supervisor"],
+        cwd=str(ROOT),
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    lines: queue.Queue[str] = queue.Queue()
+
+    def _read() -> None:
+        for raw in proc.stdout:
+            lines.put(raw.decode("utf-8", "replace"))
+
+    threading.Thread(target=_read, daemon=True).start()
+    captured: list[str] = []
+    wanted = {"role=supervisor", "role=api", "role=worker"}
+    try:
+        deadline = time.monotonic() + 120.0  # torch cold start can be slow
+        while time.monotonic() < deadline and wanted:
+            try:
+                line = lines.get(timeout=1.0)
+            except queue.Empty:
+                if proc.poll() is not None:
+                    break
+                continue
+            captured.append(line)
+            wanted = {w for w in wanted if not ("errors only" in line and f"{w} " in line)}
+        assert not wanted, f"never saw {sorted(wanted)}; output:\n" + "".join(captured)
+    finally:
+        if proc.poll() is None:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="CREATE_NO_WINDOW is Windows-only")
+def test_spawned_child_writes_any_card_name_to_our_stream_as_utf8(monkeypatch, tmp_path):
+    """A child's print() lands in the supervisor's own stdout, as UTF-8,
+    whatever the card is called. On a pipe Python defaults to cp1252,
+    strict: "꞉" (Ratonhnhaké꞉ton) raised UnicodeEncodeError in the worker's
+    "Processing task" line, and "û"/"Æ"/"…" reached the app as cp1252 bytes
+    it decoded as UTF-8."""
+    names = "Ratonhnhaké꞉ton | Lim-Dûl | Æther Vial | 稲妻 | …"
+    out_path = tmp_path / "out.log"
+    monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+    with out_path.open("w") as out:
+        monkeypatch.setattr(sys, "stdout", out)
+        proc = supervisor._spawn([sys.executable, "-c", f"print({names!r})"])
+        assert proc.wait(timeout=60) == 0
+    assert out_path.read_bytes().decode("utf-8").strip() == names

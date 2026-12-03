@@ -360,3 +360,116 @@ def test_user_vk_loader_debug_is_left_alone(monkeypatch):
     monkeypatch.setenv("VK_LOADER_DEBUG", "all")
     nb.select_vulkan_device()
     assert seen_env == ["all"] and os.environ["VK_LOADER_DEBUG"] == "all"
+
+
+# --- Vulkan instance lifetime ------------------------------------------------
+
+
+class _FakeNcnnInstance:
+    """Just enough of the ncnn module for list_vulkan_devices and
+    release_vulkan; records how many nets were still cached at destroy."""
+
+    def __init__(self):
+        self.destroyed_with_nets: list[int] = []
+
+    def get_gpu_count(self):
+        return 0
+
+    def destroy_gpu_instance(self):
+        self.destroyed_with_nets.append(len(nb._NET_CACHE))
+
+
+@pytest.fixture
+def fake_instance(monkeypatch):
+    fake = _FakeNcnnInstance()
+    registered = []
+    monkeypatch.setattr(nb, "_ncnn", lambda: fake)
+    monkeypatch.setattr(nb, "_gpu_instance_live", False)
+    monkeypatch.setattr(nb, "_atexit_registered", False)
+    monkeypatch.setattr(nb.atexit, "register", registered.append)
+    monkeypatch.setattr(nb, "_NET_CACHE", {})
+    monkeypatch.setattr(nb, "_SELECTED_DEVICE", (False, None))
+    return fake, registered
+
+
+def test_release_vulkan_without_an_instance_is_a_noop(fake_instance):
+    fake, registered = fake_instance
+    nb.release_vulkan()
+    assert fake.destroyed_with_nets == [] and registered == []
+
+
+def test_first_vulkan_use_registers_the_release_at_exit(fake_instance):
+    fake, registered = fake_instance
+    nb.list_vulkan_devices()
+    nb.list_vulkan_devices()
+    assert registered == [nb.release_vulkan]  # once, however often it's used
+
+
+def test_release_drops_every_net_before_destroying_the_instance(fake_instance):
+    fake, _ = fake_instance
+    nb.list_vulkan_devices()
+    nb._NET_CACHE["a"] = object()
+    nb._SELECTED_DEVICE = (True, 0)
+    nb.release_vulkan()
+    assert fake.destroyed_with_nets == [0]
+    # The device was picked on the old instance; the next use re-picks.
+    assert nb._SELECTED_DEVICE == (False, None)
+    nb.release_vulkan()
+    assert fake.destroyed_with_nets == [0]  # idempotent
+
+
+def test_a_failed_release_is_logged_not_raised(fake_instance, caplog):
+    fake, _ = fake_instance
+
+    def boom():
+        raise RuntimeError("driver said no")
+
+    fake.destroy_gpu_instance = boom
+    nb.list_vulkan_devices()
+    with caplog.at_level("WARNING", logger="proxy_scaler.ncnn_backend"):
+        nb.release_vulkan()
+    assert any("could not release the Vulkan instance" in r.getMessage() for r in caplog.records)
+
+
+def _exit_code_after_vulkan(code: str) -> tuple[int, str]:
+    import subprocess
+    import sys
+
+    proc = subprocess.run(
+        [sys.executable, "-X", "faulthandler", "-c", code],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+    )
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+@pytest.mark.skipif(not nb.vulkan_available(), reason="no real Vulkan GPU here")
+def test_real_process_that_touched_vulkan_keeps_its_exit_code():
+    """A process that only enumerated devices must exit with its own code.
+    Before the atexit release this was 0xC0000409 on an Nvidia RTX 5080:
+    ncnn's instance torn down during DLL unload."""
+    code, out = _exit_code_after_vulkan(
+        "from proxy_scaler.ncnn_backend import vulkan_available\n"
+        "assert vulkan_available()\n"
+        "raise SystemExit(75)\n"
+    )
+    assert code == 75, f"exit code {code:#x}\n{out}"
+
+
+@pytest.mark.skipif(not nb.vulkan_available(), reason="no real Vulkan GPU here")
+def test_real_worker_recycle_after_a_vulkan_pass_exits_75(tmp_path):
+    """The worker's case: a Vulkan model ran, then the worker asks the
+    supervisor for a fresh process with exit 75. Turned into 0xC0000409,
+    the supervisor read it as a crash and shut the whole server down."""
+    weights = str(tmp_path).replace("\\", "/")
+    code, out = _exit_code_after_vulkan(
+        "from PIL import Image\n"
+        "from proxy_scaler.ncnn_backend import NcnnUpscaler\n"
+        f"up = NcnnUpscaler({MODEL.value!r}, 4, {weights!r}, tile=256)\n"
+        "up.upscale(Image.new('RGB', (48, 64), (120, 40, 200)))\n"
+        "raise SystemExit(75)\n"
+    )
+    assert code == 75, f"exit code {code:#x}\n{out}"

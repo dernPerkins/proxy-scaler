@@ -74,6 +74,14 @@ def main() -> int:
     log.debug("probe result after %.2fs: %s", time.monotonic() - started, result)
     sys.stdout.flush()
     print(RESULT_MARKER + json.dumps(result), flush=True)
+    # collect() created ncnn's Vulkan instance, and leaving it for process
+    # exit is what crashed this child on Nvidia (see ncnn_backend's
+    # "Vulkan instance lifetime"). atexit would also release it; doing it
+    # here, after the result is out, keeps the release inside the probe's
+    # own logged run.
+    from proxy_scaler.ncnn_backend import release_vulkan
+
+    release_vulkan()
     return 0
 
 
@@ -90,7 +98,9 @@ def _describe_exit(code: int) -> str:
 
 def run_probe(timeout: float = PROBE_TIMEOUT_S) -> dict[str, Any]:
     """Run the probe in a child and return its result. Raises
-    DeviceProbeFailed if the child crashes, hangs, or prints no result.
+    DeviceProbeFailed if the child hangs, or exits without printing a
+    result (a crash before the result is one). A result followed by a bad
+    exit is returned, with a warning.
     The child's own output is passed through to this process's stdout
     and stderr, so it lands in the same log it always did."""
     from proxy_scaler.supervisor import IS_WINDOWS, _child_command
@@ -130,6 +140,19 @@ def run_probe(timeout: float = PROBE_TIMEOUT_S) -> dict[str, Any]:
     sys.stdout.flush()
     sys.stderr.flush()
 
+    if proc.returncode != 0 and isinstance(result, dict):
+        # The probe finished and reported, then died on the way out: a
+        # driver crashing in its own teardown (what the Vulkan release in
+        # main() fixes for ncnn). The result describes hardware that
+        # worked, so it is used, but the crash is a WARNING, which Debug
+        # Mode's Only Errors level keeps: never a quiet success.
+        message = (
+            f"GPU probe reported a result, then exited ({_describe_exit(proc.returncode)}); "
+            "using the result"
+        )
+        print(f"device probe: {message}", file=sys.stderr, flush=True)
+        log.warning("device probe: %s: %s", message, result)
+        return result
     if proc.returncode != 0 or not isinstance(result, dict):
         message = f"GPU probe exited ({_describe_exit(proc.returncode)}) without a result"
         print(f"device probe: {message}", file=sys.stderr, flush=True)

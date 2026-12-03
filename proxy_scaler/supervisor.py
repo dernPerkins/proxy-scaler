@@ -151,6 +151,28 @@ def _child_command(role: str, extra_args: list[str] | None = None) -> list[str]:
     raise ValueError(f"unknown role: {role!r}")
 
 
+# What every role writes to its std streams: UTF-8, which is what the
+# desktop app decodes them as, and never an exception for a character the
+# encoding can't hold.
+CHILD_IO_ENCODING = "utf-8:backslashreplace"
+
+
+def _std_streams_for_child() -> dict:
+    """This process's stdout/stderr as Popen arguments, for the ones that
+    are backed by a real OS handle. A stream with none (pythonw, a test's
+    in-memory capture) is left out, which keeps Popen's default for it."""
+    streams: dict = {}
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        try:
+            stream.flush()
+            stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            continue
+        streams[name] = stream
+    return streams
+
+
 def _spawn(cmd: list[str], *, env: dict[str, str] | None = None) -> subprocess.Popen:
     """Start a child in its own session/process group. This isn't about
     detaching it (the supervisor still explicitly tracks and terminates it
@@ -177,12 +199,30 @@ def _spawn(cmd: list[str], *, env: dict[str, str] | None = None) -> subprocess.P
         # hint as to why. Setting it here keeps every child's console state
         # consistent with the parent's instead of letting Windows try to
         # attach one. Harmless when a console *is* present (running
-        # proxy-scaler-serve from a terminal): child output still reaches
-        # the inherited stdout/stderr handles, which is what the supervisor
-        # and the desktop app both read.
+        # proxy-scaler-serve from a terminal).
         kwargs["creationflags"] = (
             subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
         )
+        # ...but CREATE_NO_WINDOW also gives the child a (hidden) console of
+        # its own, and a child started without explicit std handles writes
+        # to that console, not to ours. Every line the API server, worker
+        # and GPU probe wrote (their Debug Mode logging, uvicorn's errors,
+        # faulthandler's native-crash tracebacks) went nowhere: the desktop
+        # app's log held only this supervisor's lines. Handing the child our
+        # own stdout/stderr puts its output in the stream the app reads.
+        # stdin is never the child's to read: the supervisor's stdin is its
+        # shutdown trigger, so children get DEVNULL.
+        kwargs["stdin"] = subprocess.DEVNULL
+        kwargs.update(_std_streams_for_child())
+        # A pipe, unlike a console, gets Python's locale encoding (cp1252),
+        # strict on stdout: a print() of a card name it can't encode (the
+        # "꞉" in Ratonhnhaké꞉ton) raised UnicodeEncodeError and killed the
+        # worker, and what it could encode reached the app, which reads
+        # UTF-8, garbled. Frozen roles also set this up in frozen_main;
+        # this covers the unfrozen children (and anything they spawn).
+        child_env = dict(kwargs.get("env") or os.environ)
+        child_env.setdefault("PYTHONIOENCODING", CHILD_IO_ENCODING)
+        kwargs["env"] = child_env
     else:
         kwargs["start_new_session"] = True
     proc = subprocess.Popen(cmd, **kwargs)
@@ -710,6 +750,10 @@ def cli_main(argv: list[str] | None = None) -> int:
         # derive the concrete paths here instead of relying on them.
         db_path = db_path or str(root / "proxy_scaler.db")
         worker_lock_path = worker_lock_path or str(root / "worker.lock")
+        # The debug header was written before the arguments were read (a
+        # frozen build sets logging up before cli_main even runs), so for
+        # --data-dir it named the default root. Say which one is in use.
+        log.debug("data root in use=%s db=%s", root, db_path)
 
     if host not in ("127.0.0.1", "localhost", "::1"):
         print(
@@ -752,6 +796,25 @@ def frozen_main() -> int:
         faulthandler.enable()
     except (RuntimeError, ValueError):  # no usable stderr
         pass
+    # Every role's stdout, the supervisor's included, is the desktop app's
+    # pipe (children share it, see _spawn), which Python block-buffers:
+    # print() lines ("Processing task …") would reach the log in 8 KB
+    # bursts, out of order with the line-buffered stderr and stamped with
+    # the wrong time, and a native crash would lose the unflushed tail.
+    # The unfrozen worker gets the same from -u.
+    #
+    # And UTF-8, never raising: a pipe gets the locale encoding (cp1252 on
+    # Windows), strict on stdout, so a card name it can't encode crashed a
+    # print() and the ones it could reached the app (which decodes UTF-8)
+    # garbled. See CHILD_IO_ENCODING; unfrozen children get it from _spawn.
+    encoding, errors = CHILD_IO_ENCODING.split(":")
+    for stream, line_buffering in ((sys.stdout, True), (sys.stderr, None)):
+        try:
+            stream.reconfigure(
+                encoding=encoding, errors=errors, line_buffering=line_buffering
+            )
+        except (AttributeError, ValueError):  # no stream, or not a text stream
+            pass
     if len(sys.argv) >= 3 and sys.argv[1] == "--role":
         role = sys.argv[2]
         remaining = sys.argv[3:]

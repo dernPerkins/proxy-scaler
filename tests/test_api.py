@@ -271,19 +271,27 @@ def test_list_models_matches_upscale_model_enum(client: TestClient) -> None:
 def test_list_models_carries_backend_group_and_vram_presets(client: TestClient) -> None:
     """The dropdown groups on the server's word: torch models under
     "Models" with no presets, Vulkan (ncnn) models under "Vulkan Models"
-    with the VRAM tiers and the medium default."""
-    from proxy_scaler.upscale import NCNN_DEFAULT_PRESET, NCNN_MODELS, NCNN_TILE_PRESETS
+    ("GPU-Universal Models" on Windows) with the VRAM tiers and the medium
+    default."""
+    from proxy_scaler.upscale import (
+        NCNN_DEFAULT_PRESET,
+        NCNN_MODELS,
+        NCNN_TILE_PRESETS,
+        Backend,
+        model_group,
+    )
 
+    gpu_group = model_group(Backend.NCNN)
     models = {m["value"]: m for m in client.get("/api/models").json()}
     ncnn_ids = {m.value for m in NCNN_MODELS}
     for value, m in models.items():
         if value in ncnn_ids:
-            assert m["backend"] == "ncnn" and m["group"] == "Vulkan Models"
+            assert m["backend"] == "ncnn" and m["group"] == gpu_group
             assert [p["key"] for p in m["tile_presets"]] == [p.key for p in NCNN_TILE_PRESETS]
             assert [p["tile"] for p in m["tile_presets"]] == [p.tile for p in NCNN_TILE_PRESETS]
             assert m["default_tile_preset"] == NCNN_DEFAULT_PRESET
         elif m["backend"] == "onnx":
-            assert m["group"] in ("Vulkan Models", "GPU-Universal Models")
+            assert m["group"] == gpu_group
             assert [p["key"] for p in m["tile_presets"]] == ["low", "medium", "high"]
             assert m["default_tile_preset"] == "medium"
         else:
@@ -294,7 +302,7 @@ def test_list_models_carries_backend_group_and_vram_presets(client: TestClient) 
     assert "realesrgan_anime_fast_vk" in ncnn_ids
     # Torch ids come first so the "Models" group leads the dropdown.
     order = [m["group"] for m in client.get("/api/models").json()]
-    assert order.index("Vulkan Models") > order.index("Models")
+    assert order.index(gpu_group) > order.index("Models")
 
 
 def test_device_returns_the_probe_result(client: TestClient) -> None:
@@ -2934,7 +2942,8 @@ def test_a_preview_registers_the_original_without_joining_any_project(
 
     row = db.find_generated_image("bolt-lea", None, ORIGINAL_MODEL, ORIGINAL_DPI, db_path=db_path)
     assert row is not None
-    assert row["out_path"].endswith("imgcache/originals/bolt-lea_single.png")
+    # Stored with the OS separator; compare in one spelling.
+    assert Path(row["out_path"]).as_posix().endswith("imgcache/originals/bolt-lea_single.png")
     assert client.get("/api/gallery", params={"project_tag": "tag-a"}).json() == []
 
 

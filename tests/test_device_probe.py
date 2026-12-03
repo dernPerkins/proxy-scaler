@@ -128,6 +128,49 @@ def test_run_probe_reports_a_native_crash_with_its_traceback(capsys) -> None:
     assert "device probe: GPU probe exited" in err
 
 
+def test_run_probe_uses_a_result_printed_before_a_crash_and_warns(capsys, caplog) -> None:
+    """A driver crashing in its own teardown, after the probe reported
+    (ncnn's Vulkan instance did exactly this, 0xC0000409 on every run):
+    the result is real and is used, but the crash is logged at WARNING,
+    which Debug Mode's Only Errors level keeps."""
+    code = (
+        "import faulthandler, json\n"
+        f"print({RESULT_MARKER!r} + json.dumps({{'kind': 'gpu', 'backend': 'cuda', "
+        "'vulkan': True, 'webgpu': True}), flush=True)\n"
+        "faulthandler._sigsegv()\n"
+    )
+    with caplog.at_level("WARNING", logger="proxy_scaler.device_probe"), _child(code):
+        result = device_probe.run_probe()
+    assert result == {"kind": "gpu", "backend": "cuda", "vulkan": True, "webgpu": True}
+    _, err = capsys.readouterr()
+    assert "device probe: GPU probe reported a result, then exited" in err
+    assert "Fatal Python error" in err
+    assert any(
+        r.levelname == "WARNING" and "then exited" in r.getMessage() for r in caplog.records
+    )
+
+
+def test_real_probe_child_exits_cleanly() -> None:
+    """The probe child itself must exit 0, not merely print a result: a
+    crash on the way out is a bug even when run_probe tolerates it. This
+    is the regression test for ncnn's Vulkan teardown (0xC0000409 on an
+    Nvidia RTX 5080) and only bites on a machine with a Vulkan GPU."""
+    import subprocess
+
+    proc = subprocess.run(
+        supervisor._child_command("device-probe"),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=device_probe.PROBE_TIMEOUT_S,
+    )
+    assert RESULT_MARKER in proc.stdout
+    assert proc.returncode == 0, (
+        f"probe child exited {device_probe._describe_exit(proc.returncode)}\n{proc.stderr}"
+    )
+
+
 def test_run_probe_fails_when_the_child_prints_no_result() -> None:
     with _child("print('nothing useful')\n"):
         with pytest.raises(DeviceProbeFailed):

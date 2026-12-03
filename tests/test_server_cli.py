@@ -112,6 +112,17 @@ def test_data_dir_flag_derives_concrete_paths(recorded_main, tmp_path) -> None:
     assert os.environ["PROXY_SCALER_DATA_DIR"] == str(target)
 
 
+def test_data_dir_flag_is_named_in_the_debug_log(recorded_main, tmp_path, caplog) -> None:
+    """The debug header is written before arguments are parsed, so it names
+    the default data root; a --data-dir run must say which one it used."""
+    target = tmp_path / "srv"
+    with caplog.at_level("DEBUG", logger="proxy_scaler.supervisor"):
+        supervisor.cli_main(["--data-dir", str(target)])
+    assert any(
+        f"data root in use={target}" in r.getMessage() for r in caplog.records
+    ), [r.getMessage() for r in caplog.records]
+
+
 def test_explicit_db_path_beats_data_dir(recorded_main, tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("PROXY_SCALER_DB_PATH", "/tmp/explicit.db")
     supervisor.cli_main(["--data-dir", str(tmp_path)])
