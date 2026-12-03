@@ -162,7 +162,7 @@ fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
 /// "default" on macOS). "dev" when absent — an unpackaged build has no
 /// marker, matches no artifact, and correctly falls back to the download
 /// page rather than guessing which multi-GB variant to fetch.
-fn gpu_variant() -> String {
+pub(crate) fn gpu_variant() -> String {
     let Ok(dirs) = crate::sidecar_dir_candidates() else {
         return "dev".to_string();
     };

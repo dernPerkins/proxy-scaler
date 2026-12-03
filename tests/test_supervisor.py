@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import requests
 
-from proxy_scaler import supervisor
+from proxy_scaler import debuglog, supervisor
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -131,6 +131,9 @@ def test_child_command_not_frozen_uses_module_flag(monkeypatch) -> None:
     sys.executable is a genuine Python interpreter, so children are
     launched via `-m` as before."""
     monkeypatch.setattr(supervisor, "IS_FROZEN", False)
+    # Debug Mode appends uvicorn's --log-level (tests/test_debuglog.py);
+    # pinned off so a PROXY_SCALER_DEBUG=1 shell doesn't fail this.
+    monkeypatch.setattr(debuglog, "DEBUG", False)
     assert supervisor._child_command("worker") == [
         sys.executable,
         "-u",
@@ -174,6 +177,25 @@ def test_child_command_frozen_uses_role_flag_not_module_flag(monkeypatch) -> Non
     ]
     assert "-m" not in worker_cmd
     assert "-m" not in api_cmd
+
+
+def test_child_command_device_probe_role(monkeypatch) -> None:
+    """The /api/device probe child (device_probe.py): a module run with
+    faulthandler on outside a frozen build, a --role dispatch inside one."""
+    monkeypatch.setattr(supervisor, "IS_FROZEN", False)
+    assert supervisor._child_command("device-probe") == [
+        sys.executable,
+        "-X",
+        "faulthandler",
+        "-m",
+        "proxy_scaler.device_probe",
+    ]
+    monkeypatch.setattr(supervisor, "IS_FROZEN", True)
+    assert supervisor._child_command("device-probe") == [
+        sys.executable,
+        "--role",
+        "device-probe",
+    ]
 
 
 def _enqueue_running_task(db_path: Path, **overrides) -> int:

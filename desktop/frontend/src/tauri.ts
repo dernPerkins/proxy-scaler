@@ -4,6 +4,8 @@
 // for this one command call). Undefined entirely in a plain browser tab
 // (e.g. `npm run dev` without Tauri), which is how ConnectGate decides
 // whether to show the Local/Remote picker at all.
+import { describeError, logToApp } from "./debugLog";
+
 interface TauriGlobal {
   core: {
     invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -58,7 +60,12 @@ export async function invokeCommand<T>(
   if (!window.__TAURI__) {
     throw new Error("Not running inside Tauri");
   }
-  return window.__TAURI__.core.invoke<T>(cmd, args);
+  try {
+    return await window.__TAURI__.core.invoke<T>(cmd, args);
+  } catch (err) {
+    logToApp("error", `Command ${cmd} failed: ${describeError(err)}`);
+    throw err;
+  }
 }
 
 export async function invokeStartLocalServer(): Promise<string> {

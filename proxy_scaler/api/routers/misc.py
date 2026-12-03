@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 import proxy_scaler
-from proxy_scaler import backs, db
+from proxy_scaler import backs, db, device_probe
 from proxy_scaler.api.deps import get_db_path
 from proxy_scaler.api.schemas import (
     ClearGeneratedIn,
@@ -17,17 +17,11 @@ from proxy_scaler.api.schemas import (
     TilePresetOut,
     VersionOut,
 )
-from proxy_scaler.ncnn_backend import vulkan_available
 from proxy_scaler.pipeline import clear_generated_data, is_custom_source_copy
 from proxy_scaler.upscale import (
-    Backend,
     UpscaleModel,
-    backend_available,
     model_available,
     default_tile_preset,
-    device_backend,
-    device_kind,
-    resolve_device,
     tile_presets_for,
 )
 
@@ -93,23 +87,22 @@ def get_device() -> DeviceOut:
     quality-first vs. light/CPU-friendly) instead of guessing from
     Local-vs-Remote mode alone, which says nothing about the actual
     hardware behind either. Deliberately not called from /api/health:
-    resolve_device() imports torch, and upscale.py's module docstring
-    explains why that import must never sit on the startup-readiness
-    path. First call here pays torch's import cost; every call after
-    that (in this process) is cheap.
+    the probe imports torch, and upscale.py's module docstring explains
+    why that import must never sit on the startup-readiness path. It runs
+    in a child process (see device_probe.py: a GPU driver crash used to
+    take this whole server down), once per server process; every call
+    after the first is cheap.
 
     Reports the specific backend alongside the coarse gpu/cpu answer:
     'gpu' alone can't distinguish Apple MPS from CUDA, and they want
     different default models (see ProjectContext.tsx's
     recommendedDefaultModel)."""
-    device = resolve_device()
-    return DeviceOut(
-        kind=device_kind(device),
-        backend=device_backend(device),
-        # Separate axis: the Vulkan models don't go through torch at all.
-        vulkan=vulkan_available(),
-        webgpu=backend_available(Backend.ONNX),
-    )
+    try:
+        return DeviceOut(**device_probe.probe_device())
+    except device_probe.DeviceProbeFailed as exc:
+        # The client treats any failure here as "unknown" and keeps its
+        # mode-based default-model guess (connection.tsx's probeGpu).
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 # Must match DEFAULT_GEN_PATHS in desktop/frontend/src/pages/DecklistPage.tsx —

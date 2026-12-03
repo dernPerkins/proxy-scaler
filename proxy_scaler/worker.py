@@ -13,6 +13,7 @@ regardless of how many times something tries to (re-)spawn it.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 import threading
@@ -20,9 +21,11 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import db, pipeline, timing_db
+from . import db, debuglog, pipeline, timing_db
 from . import upscale
 from .dpi import ORIGINAL_MODEL
+
+log = logging.getLogger(__name__)
 
 POLL_INTERVAL_S = 2.0
 HOLD_POLL_INTERVAL_S = 0.5
@@ -89,12 +92,31 @@ def _start_one(
     # PROXY_SCALER_TIMING_DB_PATH in the environment (make worker-dev sets
     # it) no collector exists and this function behaves exactly as before.
     timing_path = timing_db.resolve_timing_db_path(timing_db_path)
-    timings = timing_db.TimingCollector() if timing_path is not None else None
+    # Debug Mode also collects them (in memory only, nothing is written to
+    # a timing DB) so a user's log carries the same per-stage breakdown.
+    timings = (
+        timing_db.TimingCollector()
+        if timing_path is not None or debuglog.DEBUG
+        else None
+    )
 
     def _record(status: str) -> None:
-        if timings is not None:
+        if timings is None:
+            return
+        if timing_path is not None:
             timing_db.record_task(timings, task, status, db_path=timing_path)
             print(f"  {timings.summary_line()}")
+        log.debug(
+            "task %s %s: %s (device=%s dtype=%s tile=%s src=%sx%s)",
+            task.id,
+            status,
+            timings.summary_line(),
+            timings.device,
+            timings.dtype,
+            timings.effective_tile,
+            timings.src_width,
+            timings.src_height,
+        )
 
     def on_cpu_fallback() -> None:
         # Fired by the Upscaler the moment a GPU→CPU OOM fallback happens —
@@ -131,6 +153,15 @@ def _start_one(
         except Exception as exc:  # noqa: BLE001 — never fails the upscale
             print(f"Task {task.id}: registering original failed: {exc}", file=sys.stderr)
 
+    log.debug(
+        "task %s started: %s face=%s dpi=%s model=%s",
+        task.id,
+        task.face_name,
+        task.face_index,
+        task.dpi,
+        task.model,
+    )
+    started = time.monotonic()
     try:
         pending = pipeline.process_task(
             task,
@@ -143,8 +174,12 @@ def _start_one(
     except Exception as exc:  # noqa: BLE001 — one bad task must not kill the worker
         db.mark_task_failed(task.id, str(exc), db_path=db_path)
         print(f"Task {task.id} failed: {exc}", file=sys.stderr)
+        # The print above is the one-line reason; this is the traceback a
+        # bug report needs (at ERROR, so it lands even with debug off).
+        log.exception("task %s failed during download/inference", task.id)
         _record("failed")
         return lambda: None
+    log.debug("task %s inference done in %.2fs; finishing", task.id, time.monotonic() - started)
 
     def finish() -> None:
         try:
@@ -152,10 +187,12 @@ def _start_one(
             db.upsert_gallery_item_for_task(task, result, db_path=db_path)
             db.mark_task_done(task.id, db_path=db_path)
             print(f"Task {task.id} done: {result.out_path}")
+            log.debug("task %s finished in %.2fs total", task.id, time.monotonic() - started)
             _record("done")
         except Exception as exc:  # noqa: BLE001 — a bad finish must not kill the worker
             db.mark_task_failed(task.id, str(exc), db_path=db_path)
             print(f"Task {task.id} failed: {exc}", file=sys.stderr)
+            log.exception("task %s failed while finishing (encode/save)", task.id)
             _record("failed")
 
     return finish
@@ -208,6 +245,7 @@ class _OriginalPrefetcher:
             pipeline.prefetch_original(nxt)
         except Exception as exc:  # noqa: BLE001 — best-effort; the task downloads for itself
             print(f"prefetch: {exc}", file=sys.stderr)
+            log.debug("prefetch failed", exc_info=True)
 
 
 # Exit code for a deliberate restart (see upscale.request_worker_recycle):
@@ -228,6 +266,8 @@ def main(
     # plus the orphaned-running requeue cover the SIGKILL case.
     import signal
 
+    # Idempotent: a frozen build already set this up in frozen_main.
+    debuglog.setup("worker")
     _configure_cuda_allocator()
     try:
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -268,6 +308,14 @@ def main(
     # within the first task.
     db.clear_cpu_fallback(db_path=db_path)
     print("Worker started, polling for tasks…")
+    log.debug(
+        "worker pid %s ready: db=%s lock=%s orphans requeued=%d failed=%d",
+        os.getpid(),
+        db_path,
+        lock_path,
+        orphans.requeued,
+        orphans.failed,
+    )
     prefetcher = _OriginalPrefetcher(db_path=db_path)
     finish_thread: threading.Thread | None = None
     prev_sibling_key: tuple[str, int | None, str] | None = None
@@ -286,6 +334,16 @@ def main(
                 f"Processing task {task.id}: {task.face_name} "
                 f"@ {task.dpi} DPI ({task.model})"
             )
+            if log.isEnabledFor(logging.DEBUG):
+                # getattr: tests drive this loop with slimmer stand-in rows.
+                log.debug(
+                    "claimed task %s (type=%s project=%s attempt=%s tile=%s)",
+                    task.id,
+                    getattr(task, "task_type", None),
+                    getattr(task, "project_tag", None),
+                    getattr(task, "attempts", None),
+                    getattr(task, "tile_size", None),
+                )
             # While this task is on the GPU, warm the NEXT task's original…
             prefetcher.kick(current_face=(task.scryfall_id, task.face_index))
             # …and the PREVIOUS task's finish thread is still encoding —
@@ -320,7 +378,19 @@ def main(
                 finish_thread.join()
                 finish_thread = None
                 print(f"Restarting the worker to release GPU memory ({recycle}).")
+                log.debug(
+                    "worker exiting with %d for recycle: %s", WORKER_RECYCLE_EXIT_CODE, recycle
+                )
                 raise SystemExit(WORKER_RECYCLE_EXIT_CODE)
+    except SystemExit as exc:
+        # SIGTERM from the supervisor (code 0) or the recycle above.
+        log.debug("worker exiting: SystemExit(%s)", exc.code)
+        raise
+    except BaseException:
+        # Anything else ending the loop is a worker-killing bug; the
+        # supervisor will see the exit code, this says why.
+        log.exception("worker main loop died")
+        raise
     finally:
         if finish_thread is not None:
             finish_thread.join(FINISH_JOIN_TIMEOUT_S)

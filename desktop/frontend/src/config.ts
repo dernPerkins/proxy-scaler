@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { Device } from "./api/types";
+import { logToApp } from "./debugLog";
 
 // Mutable: in a plain browser tab (no Tauri) this stays the dev default
 // below. Inside Tauri, ConnectGate overwrites it once via setApiBaseUrl
@@ -465,6 +466,7 @@ function notify(): void {
 }
 
 export function setServerStarting(): void {
+  logToApp("info", "Server starting");
   readiness = { status: "starting" };
   readyPromise = new Promise((resolve, reject) => {
     readyResolve = resolve;
@@ -479,6 +481,7 @@ export function setServerStarting(): void {
 }
 
 export function setServerReady(): void {
+  logToApp("info", "Server ready");
   readiness = { status: "ready" };
   // Two halves, and the second is easy to miss. Resolving wakes whoever is
   // already parked. Replacing the promise is what stops a gate that
@@ -497,6 +500,7 @@ export function setServerReady(): void {
 }
 
 export function setServerError(message: string): void {
+  logToApp("error", `Server failed: ${message}`);
   readiness = { status: "error", message };
   readyReject?.(new Error(message));
   notify();

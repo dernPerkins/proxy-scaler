@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
 import shutil
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
@@ -36,6 +38,11 @@ VALID_DATASETS = ("default_cards", "all_cards")
 
 _DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 _UPSERT_BATCH_ROWS = 5000
+# Debug log cadence for the download: often enough to see a stall, rare
+# enough that a 392MB all_cards dump is ~40 lines, not ~400.
+_LOG_DOWNLOAD_EVERY_BYTES = 10 * 1024 * 1024
+
+log = logging.getLogger(__name__)
 
 # Disk guardrails, as multiples of the advertised compressed size: the
 # download needs the compressed file itself (plus slack), and the SQLite
@@ -198,6 +205,8 @@ def _download(
     resp.raise_for_status()
     total = info.compressed_size or None
     downloaded = 0
+    next_log = _LOG_DOWNLOAD_EVERY_BYTES
+    started = time.monotonic()
     with open(dest, "wb") as fh:
         for chunk in resp.iter_content(chunk_size=_DOWNLOAD_CHUNK_BYTES):
             _check_cancel(job_id)
@@ -206,6 +215,22 @@ def _download(
             fh.write(chunk)
             downloaded += len(chunk)
             card_jobs.set_download_progress(job_id, downloaded, total)
+            if downloaded >= next_log:
+                next_log += _LOG_DOWNLOAD_EVERY_BYTES
+                log.debug(
+                    "job %s downloaded %d/%s bytes in %.1fs",
+                    job_id,
+                    downloaded,
+                    total,
+                    time.monotonic() - started,
+                )
+    log.debug(
+        "job %s download complete: %d bytes in %.1fs (HTTP %s)",
+        job_id,
+        downloaded,
+        time.monotonic() - started,
+        getattr(resp, "status_code", None),
+    )
 
 
 def _iter_cards(path: Path) -> Iterator[dict[str, Any]]:
@@ -228,11 +253,13 @@ def _import_rows(job_id: str, dump_path: Path, conn) -> int:
         if len(batch) >= _UPSERT_BATCH_ROWS:
             _check_cancel(job_id)
             imported += carddb.upsert_cards(conn, batch)
+            log.debug("job %s upserted %d rows (%d total)", job_id, len(batch), imported)
             batch.clear()
             card_jobs.set_import_progress(job_id, imported)
     if batch:
         _check_cancel(job_id)
         imported += carddb.upsert_cards(conn, batch)
+        log.debug("job %s upserted %d rows (%d total)", job_id, len(batch), imported)
         card_jobs.set_import_progress(job_id, imported)
     return imported
 
@@ -253,18 +280,27 @@ def run_import(
     tmp.mkdir(parents=True, exist_ok=True)
     dump_path = tmp / "scryfall_bulk.jsonl.gz.part"
     sess = session or requests.Session()
+    started = time.monotonic()
+    log.debug("job %s import %s: db=%s tmp=%s", job_id, dataset, db_path, tmp)
     try:
-        card_jobs.set_phase(job_id, card_jobs.CHECKING)
+        _set_phase(job_id, card_jobs.CHECKING)
         info = fetch_bulk_info(dataset, sess)
+        log.debug(
+            "job %s catalog entry: %s (%d bytes compressed, updated %s)",
+            job_id,
+            info.download_uri,
+            info.compressed_size,
+            info.updated_at,
+        )
         card_jobs.set_download_progress(job_id, 0, info.compressed_size or None)
         db_path.parent.mkdir(parents=True, exist_ok=True)
         _check_disk_space(info, tmp, db_path.parent)
         _check_cancel(job_id)
 
-        card_jobs.set_phase(job_id, card_jobs.DOWNLOADING)
+        _set_phase(job_id, card_jobs.DOWNLOADING)
         _download(job_id, info, dump_path, sess)
 
-        card_jobs.set_phase(job_id, card_jobs.IMPORTING)
+        _set_phase(job_id, card_jobs.IMPORTING)
         carddb.init_card_db(db_path)
         conn = carddb.connect(db_path)
         try:
@@ -277,11 +313,12 @@ def run_import(
                 # corpus would strand the old rows, so start clean. VACUUM
                 # while empty is near-instant and gives the file's space
                 # back before the new rows arrive.
+                log.debug("job %s switching dataset %s -> %s; clearing", job_id, previous, dataset)
                 carddb.delete_all_cards(conn)
                 conn.execute("VACUUM")
             _import_rows(job_id, dump_path, conn)
 
-            card_jobs.set_phase(job_id, card_jobs.FINALIZING)
+            _set_phase(job_id, card_jobs.FINALIZING)
             # Meta last, and only on full success — an interrupted import
             # leaves stale/absent meta so the staleness hint stays honest,
             # and the next run idempotently re-upserts everything.
@@ -291,9 +328,19 @@ def run_import(
         finally:
             conn.close()
         card_jobs.finish(job_id)
+        log.debug("job %s finished in %.1fs", job_id, time.monotonic() - started)
     except CardImportCanceled:
+        log.debug("job %s canceled after %.1fs", job_id, time.monotonic() - started)
         card_jobs.mark_canceled(job_id)
     except Exception as exc:  # noqa: BLE001 — must reach the client as a status
+        # The client only ever sees str(exc); the traceback goes to the
+        # server log (at ERROR, so even with Debug Mode off).
+        log.exception("card import job %s (%s) failed", job_id, dataset)
         card_jobs.fail(job_id, str(exc))
     finally:
         dump_path.unlink(missing_ok=True)
+
+
+def _set_phase(job_id: str, phase: str) -> None:
+    log.debug("job %s phase -> %s", job_id, phase)
+    card_jobs.set_phase(job_id, phase)

@@ -2699,6 +2699,7 @@ dependencies = [
 name = "proxy-scaler-spike"
 version = "0.6.0"
 dependencies = [
+ "chrono",
  "dispatch2",
  "futures-util",
  "minisign-verify",

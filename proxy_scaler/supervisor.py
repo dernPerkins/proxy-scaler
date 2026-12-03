@@ -16,6 +16,8 @@ PyInstaller) into the desktop app's local-mode sidecar binary.
 from __future__ import annotations
 
 import argparse
+import faulthandler
+import logging
 import os
 import signal
 import subprocess
@@ -26,7 +28,9 @@ from pathlib import Path
 
 import requests
 
-from . import db
+from . import db, debuglog
+
+log = logging.getLogger(__name__)
 
 DEFAULT_HOST = "127.0.0.1"
 # Deliberately not 8000/8080/8888/9000/etc — those collide with a long list
@@ -130,7 +134,19 @@ def _child_command(role: str, extra_args: list[str] | None = None) -> list[str]:
     if role == "worker":
         return [sys.executable, "-u", "-m", "proxy_scaler.worker"]
     if role == "api":
-        return [sys.executable, "-m", "uvicorn", "proxy_scaler.api:app", *extra_args]
+        cmd = [sys.executable, "-m", "uvicorn", "proxy_scaler.api:app", *extra_args]
+        if debuglog.DEBUG:
+            # uvicorn's own loggers (startup, request errors, the access
+            # log) are configured by uvicorn, not by debuglog.setup. A
+            # frozen api role gets the same via uvicorn.run's log_level in
+            # frozen_main, which reads the inherited env var itself.
+            cmd += ["--log-level", "debug"]
+        return cmd
+    if role == "device-probe":
+        # faulthandler: a GPU driver crashing this child should still say
+        # where (see device_probe.py). Frozen builds enable it in
+        # frozen_main instead, since a frozen binary ignores -X.
+        return [sys.executable, "-X", "faulthandler", "-m", "proxy_scaler.device_probe"]
     raise ValueError(f"unknown role: {role!r}")
 
 
@@ -168,7 +184,9 @@ def _spawn(cmd: list[str], *, env: dict[str, str] | None = None) -> subprocess.P
         )
     else:
         kwargs["start_new_session"] = True
-    return subprocess.Popen(cmd, **kwargs)
+    proc = subprocess.Popen(cmd, **kwargs)
+    log.debug("spawned pid %s: %s", proc.pid, cmd)
+    return proc
 
 
 def _wait_for_health(
@@ -509,6 +527,7 @@ def main(
                     # a fresh process to release GPU memory. Not a crash —
                     # no task is failed and the crash budget is untouched.
                     print("worker restarting to release GPU memory.", file=sys.stderr)
+                    log.debug("worker pid %s exited %s (recycle); respawning", proc.pid, code)
                     worker_proc = _spawn(_child_command("worker"), env=worker_env or None)
                     children[1] = worker_proc
                     if job is not None:
@@ -530,6 +549,13 @@ def main(
                             f"({worker_respawns}/{WORKER_MAX_RESPAWNS}).",
                             file=sys.stderr,
                         )
+                        log.debug(
+                            "worker pid %s crashed with code %s; respawn %d/%d",
+                            proc.pid,
+                            code,
+                            worker_respawns,
+                            WORKER_MAX_RESPAWNS,
+                        )
                         worker_proc = _spawn(_child_command("worker"), env=worker_env or None)
                         children[1] = worker_proc
                         if job is not None:
@@ -539,6 +565,15 @@ def main(
                 print(
                     f"{name} exited unexpectedly (code {code}); shutting down.",
                     file=sys.stderr,
+                )
+                # debug, not error: the print above already says it in
+                # every mode; this only adds the pid and respawn count.
+                log.debug(
+                    "%s pid %s exited with code %s (respawns used: %d); shutting down",
+                    name,
+                    proc.pid,
+                    code,
+                    worker_respawns,
                 )
                 exit_code = code or 1
                 shutdown_event.set()
@@ -565,6 +600,9 @@ def main(
             # forever; _terminate's own taskkill fallback has already had
             # its say well before this expires.
             stopper.join(timeout=SHUTDOWN_GRACE_S + 5.0)
+        if log.isEnabledFor(logging.DEBUG):
+            for proc in children:
+                log.debug("child pid %s exit code at shutdown: %s", proc.pid, proc.poll())
         print("Shutdown complete.")
 
     return exit_code
@@ -643,6 +681,8 @@ def cli_main(argv: list[str] | None = None) -> int:
         ),
     )
     args = parser.parse_args(argv)
+    # Idempotent: a frozen build already set this up in frozen_main.
+    debuglog.setup("supervisor")
 
     if args.bind_all:
         if args.host:
@@ -702,9 +742,25 @@ def frozen_main() -> int:
     instead of naively re-invoking itself as `python -m X`, which
     doesn't mean anything to a frozen bootloader (see _child_command's
     docstring for the bug that caused)."""
+    # A native crash (a GPU driver's access violation, say) otherwise ends
+    # a role with only an exit code in the log. faulthandler prints the
+    # Python stack of every thread first; on Windows it already skips
+    # C++/COM exceptions that get handled, so torch and ONNX Runtime don't
+    # spam it.
+    try:
+        faulthandler.enable()
+    except (RuntimeError, ValueError):  # no usable stderr
+        pass
     if len(sys.argv) >= 3 and sys.argv[1] == "--role":
         role = sys.argv[2]
         remaining = sys.argv[3:]
+        # Before any role imports its heavy modules, so a debug log shows
+        # the header even when torch's import is what dies.
+        debuglog.setup(role)
+        if role == "device-probe":
+            from . import device_probe
+
+            return device_probe.main()
         if role == "worker":
             from . import worker
 
@@ -729,11 +785,18 @@ def frozen_main() -> int:
             # form re-resolves the import inside uvicorn's own reload/
             # worker machinery, which is an unnecessary extra thing to
             # trust working correctly inside a frozen build.
-            uvicorn.run(fastapi_app, host=host, port=port)
+            uvicorn.run(
+                fastapi_app,
+                host=host,
+                port=port,
+                # None keeps uvicorn's default (info) exactly as before.
+                log_level="debug" if debuglog.DEBUG else None,
+            )
             return 0
         print(f"unknown role: {role!r}", file=sys.stderr)
         return 1
 
+    debuglog.setup("supervisor")
     return cli_main()
 
 

@@ -50,6 +50,7 @@
 mod back_images;
 mod card_placements;
 mod custom_images;
+mod debug_log;
 mod display_size;
 mod face_art;
 #[cfg(target_os = "macos")]
@@ -171,9 +172,24 @@ async fn start_local_server(
     // needless risk for a build we can't check locally (same pitfall
     // server-app/src/main.rs's own spawn call already avoids this way).
     let port_arg = LOCAL_PORT.to_string();
-    let (mut rx, child) = app
-        .shell()
-        .command(exe_path)
+    let debug = debug_log::is_enabled();
+    debug_log::line(
+        "app",
+        &format!(
+            "starting local server: {} --port {port_arg} --hold-worker{}",
+            exe_path.display(),
+            if debug { " (PROXY_SCALER_DEBUG=1)" } else { "" }
+        ),
+    );
+    let mut command = app.shell().command(&exe_path);
+    if debug {
+        // Debug Mode: the Python side logs verbosely to stderr, which the
+        // reader loop below copies into the log file. Read at spawn, so
+        // turning Debug Mode on mid-session takes effect on the next
+        // server start (the toggle's hint says to restart the app).
+        command = command.env("PROXY_SCALER_DEBUG", "1");
+    }
+    let (mut rx, child) = command
         // Explicit, not assumed: see LOCAL_PORT's own comment above for
         // the exact bug this prevents.
         //
@@ -185,7 +201,11 @@ async fn start_local_server(
         // installs keep processing immediately.
         .args(["--port", port_arg.as_str(), "--hold-worker"])
         .spawn()
-        .map_err(|e| format!("failed to spawn local server: {e}"))?;
+        .map_err(|e| {
+            let message = format!("failed to spawn local server: {e}");
+            debug_log::line("app", &message);
+            message
+        })?;
     *guard = Some(child);
     drop(guard);
 
@@ -213,6 +233,7 @@ async fn start_local_server(
                 CommandEvent::Stdout(line) => {
                     let text = String::from_utf8_lossy(&line);
                     print!("[proxy-scaler-serve] {text}");
+                    debug_log::line("server", &text);
                     if text.contains(READY_MARKER) {
                         if let Some(tx) = outcome_tx.take() {
                             let _ = tx.send(Ok(()));
@@ -222,6 +243,7 @@ async fn start_local_server(
                 CommandEvent::Stderr(line) => {
                     let text = String::from_utf8_lossy(&line);
                     eprint!("[proxy-scaler-serve] {text}");
+                    debug_log::line("server:err", &text);
                     if stderr_tail.len() == STDERR_TAIL_LINES {
                         stderr_tail.pop_front();
                     }
@@ -229,6 +251,7 @@ async fn start_local_server(
                 }
                 CommandEvent::Terminated(payload) => {
                     eprintln!("[proxy-scaler-serve] exited: {payload:?}");
+                    debug_log::line("app", &format!("local server exited: {payload:?}"));
                     // Only meaningful if it died *before* reporting ready;
                     // once the take() above has consumed the sender, a
                     // later exit is an ordinary shutdown, not a failure.
@@ -278,6 +301,11 @@ async fn start_local_server(
             STARTUP_TIMEOUT.as_secs()
         )),
     };
+
+    match &outcome {
+        Ok(_) => debug_log::line("app", "local server ready"),
+        Err(reason) => debug_log::line("app", &format!("local server failed to start: {reason}")),
+    }
 
     if outcome.is_err() {
         // Don't leave a dead or wedged child sitting in the slot: the
@@ -349,6 +377,7 @@ fn get_app_version() -> String {
 /// `start_local_server` spawns a genuinely fresh process.
 #[tauri::command]
 async fn stop_local_server(state: State<'_, SidecarState>) -> Result<(), String> {
+    debug_log::line("app", "stopping local server");
     stop_sidecar(&state).await;
     Ok(())
 }
@@ -859,6 +888,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             start_local_server,
             stop_local_server,
+            debug_log::get_debug_mode,
+            debug_log::set_debug_mode,
+            debug_log::open_log_folder,
+            debug_log::debug_log_frontend,
             pick_save_path,
             open_directory,
             open_remote_terminal,
@@ -990,6 +1023,9 @@ fn main() {
             // as a bar inside the window, which the app has never had.
             #[cfg(target_os = "macos")]
             fullscreen_menu::install(app.handle())?;
+            // First, so a log left switched on is open before the
+            // frontend can start the sidecar.
+            debug_log::init(app.handle());
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if tokio::signal::ctrl_c().await.is_ok() {

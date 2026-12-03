@@ -9,6 +9,7 @@ from __future__ import annotations
 import gzip
 import io
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -311,6 +312,34 @@ def test_run_import_failure_leaves_meta_absent(tmp_path: Path) -> None:
             assert carddb.META_DATASET_TYPE not in carddb.get_meta(conn)
         finally:
             conn.close()
+
+
+def test_run_import_failure_is_logged_with_traceback(tmp_path: Path, caplog) -> None:
+    """The client only ever sees str(exc) ("network down"); the server log
+    must carry the traceback, at ERROR so it lands even with Debug Mode
+    off. That missing traceback is what made a user's failed import
+    undiagnosable from their log."""
+
+    class _FailingSession(_StubSession):
+        def get(self, url, **kwargs):
+            if url == card_import.BULK_DATA_URL:
+                return super().get(url, **kwargs)
+            raise RuntimeError("network down")
+
+    session = _FailingSession("default_cards", _gzipped_jsonl([_bulk_card()]))
+    with caplog.at_level(logging.ERROR, logger="proxy_scaler.card_import"):
+        job_id = _run(tmp_path, [], session=session)
+
+    assert card_jobs.get(job_id).error == "network down"  # unchanged for the client
+    records = [r for r in caplog.records if r.name == "proxy_scaler.card_import"]
+    assert len(records) == 1
+    record = records[0]
+    assert record.levelno == logging.ERROR
+    assert job_id in record.getMessage()
+    assert record.exc_info is not None
+    assert isinstance(record.exc_info[1], RuntimeError)
+    assert "Traceback" in caplog.text
+    assert "network down" in caplog.text
 
 
 def test_run_import_cancel_before_download(tmp_path: Path) -> None:

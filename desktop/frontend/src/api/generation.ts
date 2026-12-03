@@ -4,6 +4,7 @@
 // project_tag string the client mints per local project (see
 // project.ts), never a server-side project id — see ARCHITECTURE.md.
 import { getApiBaseUrl, waitForServerReady } from "../config";
+import { describeError, logToApp } from "../debugLog";
 import { registerShortLabels } from "../constants";
 import type { CardSortData } from "./project";
 import type {
@@ -58,18 +59,27 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   await waitForServerReady();
-  const resp = await fetch(`${getApiBaseUrl()}${path}`, {
-    headers: { "Content-Type": "application/json" },
-    ...init,
-  });
-  if (!resp.ok) await throwApiError(resp);
+  const method = init?.method ?? "GET";
+  let resp: Response;
+  try {
+    resp = await fetch(`${getApiBaseUrl()}${path}`, {
+      headers: { "Content-Type": "application/json" },
+      ...init,
+    });
+  } catch (err) {
+    // "Failed to fetch": nothing answered at all — the server is down or
+    // unreachable. The single most useful line when a local server dies.
+    logToApp("error", `${method} ${getApiBaseUrl()}${path} failed to connect: ${describeError(err)}`);
+    throw err;
+  }
+  if (!resp.ok) await throwApiError(resp, `${method} ${path}`);
   if (resp.status === 204) {
     return undefined as T;
   }
   return (await resp.json()) as T;
 }
 
-async function throwApiError(resp: Response): Promise<never> {
+async function throwApiError(resp: Response, what?: string): Promise<never> {
   const body = await resp.text();
   // FastAPI puts the human-readable message in `detail` — surfacing the
   // raw body instead printed `{"detail":"Upload the back image..."}`
@@ -93,6 +103,7 @@ async function throwApiError(resp: Response): Promise<never> {
   } catch {
     // Not JSON (a proxy error page, an empty body) — use it as-is.
   }
+  logToApp("error", `${what ?? resp.url} answered ${resp.status}: ${detail || resp.statusText}`);
   throw new ApiError(resp.status, detail || resp.statusText);
 }
 

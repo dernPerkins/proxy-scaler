@@ -1,6 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import PatchNotesPrompt from "./components/PatchNotesPrompt";
@@ -8,10 +8,27 @@ import TrueFullScreenPrompt from "./components/TrueFullScreenPrompt";
 import UpdatePrompt from "./components/UpdatePrompt";
 import ConnectGate from "./ConnectGate";
 import { ConnectionProvider } from "./connection";
+import { describeError, initDebugLog, logToApp } from "./debugLog";
 import TutorialOverlay from "./tutorial/TutorialOverlay";
 import "./styles.css";
 
-const queryClient = new QueryClient();
+// Debug Mode: every query and mutation failure reaches the log, including
+// the many that a component catches and only shows as a line of text.
+// No-ops while Debug Mode is off.
+void initDebugLog();
+const queryClient = new QueryClient({
+  queryCache: new QueryCache({
+    onError: (err, query) =>
+      logToApp("error", `Query ${JSON.stringify(query.queryKey)} failed: ${describeError(err)}`),
+  }),
+  mutationCache: new MutationCache({
+    onError: (err, _vars, _ctx, mutation) =>
+      logToApp(
+        "error",
+        `Mutation ${mutation.options.mutationKey ? JSON.stringify(mutation.options.mutationKey) : "(unkeyed)"} failed: ${describeError(err)}`,
+      ),
+  }),
+});
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
