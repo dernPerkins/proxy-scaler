@@ -74,6 +74,9 @@ CREATE TABLE IF NOT EXISTS projects (
     card_guide_corners TEXT NOT NULL DEFAULT 'square',
     corner_radius TEXT NOT NULL DEFAULT 'modern',
     custom_corner_radius_mm REAL NOT NULL DEFAULT 2.5,
+    -- How far Card Guides sit out from the trim line, onto the bleed.
+    -- The generation server limits it to fit the bleed.
+    card_guide_offset_mm REAL NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -300,6 +303,7 @@ const PROJECTS_ADDED_COLUMNS: &[(&str, &str)] = &[
     ("card_guide_corners", "TEXT NOT NULL DEFAULT 'square'"),
     ("corner_radius", "TEXT NOT NULL DEFAULT 'modern'"),
     ("custom_corner_radius_mm", "REAL NOT NULL DEFAULT 2.5"),
+    ("card_guide_offset_mm", "REAL NOT NULL DEFAULT 0"),
 ];
 
 // Same pattern for `project_cards` — its first post-release additions.
@@ -749,6 +753,8 @@ pub struct ProjectSettings {
     pub corner_radius: String,
     #[serde(default = "default_custom_corner_radius_mm")]
     pub custom_corner_radius_mm: f64,
+    #[serde(default)]
+    pub card_guide_offset_mm: f64,
 }
 
 fn default_card_guide_color() -> String {
@@ -899,6 +905,7 @@ impl Default for ProjectSettings {
             card_guide_corners: default_card_guide_corners(),
             corner_radius: default_corner_radius(),
             custom_corner_radius_mm: default_custom_corner_radius_mm(),
+            card_guide_offset_mm: 0.0,
         }
     }
 }
@@ -1208,6 +1215,7 @@ fn load_project(conn: &Connection, project_id: i64) -> Result<LoadedProject, Str
         card_guide_corners: String,
         corner_radius: String,
         custom_corner_radius_mm: f64,
+        card_guide_offset_mm: f64,
         created_at: String,
         updated_at: String,
     }
@@ -1231,7 +1239,7 @@ fn load_project(conn: &Connection, project_id: i64) -> Result<LoadedProject, Str
                     custom_upscale, import_art_source,
                     page_guide_width_pt, card_guide_color, page_guide_color,
                     card_guide_line, page_guide_line, card_guide_corners,
-                    corner_radius, custom_corner_radius_mm,
+                    corner_radius, custom_corner_radius_mm, card_guide_offset_mm,
                     created_at, updated_at
              FROM projects WHERE id = ?1",
             params![project_id],
@@ -1296,6 +1304,7 @@ fn load_project(conn: &Connection, project_id: i64) -> Result<LoadedProject, Str
                     card_guide_corners: row.get("card_guide_corners")?,
                     corner_radius: row.get("corner_radius")?,
                     custom_corner_radius_mm: row.get("custom_corner_radius_mm")?,
+                    card_guide_offset_mm: row.get("card_guide_offset_mm")?,
                     created_at: row.get("created_at")?,
                     updated_at: row.get("updated_at")?,
                 })
@@ -1372,6 +1381,7 @@ fn load_project(conn: &Connection, project_id: i64) -> Result<LoadedProject, Str
             card_guide_corners: loaded.card_guide_corners,
             corner_radius: loaded.corner_radius,
             custom_corner_radius_mm: loaded.custom_corner_radius_mm,
+            card_guide_offset_mm: loaded.card_guide_offset_mm,
         },
         cards: cards_for_project(conn, project_id)?,
         created_at: loaded.created_at,
@@ -1625,7 +1635,7 @@ fn update_project_row(
          page_guide_width_pt = ?51, card_guide_color = ?52, page_guide_color = ?53,
          card_guide_line = ?54, page_guide_line = ?55, card_guide_corners = ?56,
          corner_radius = ?57, custom_corner_radius_mm = ?58,
-         sort_descending = ?59,
+         sort_descending = ?59, card_guide_offset_mm = ?60,
          updated_at = ?35
          WHERE id = ?36",
         params![
@@ -1688,6 +1698,7 @@ fn update_project_row(
             settings.corner_radius,
             settings.custom_corner_radius_mm,
             settings.sort_descending,
+            settings.card_guide_offset_mm,
         ],
     )
     .map_err(|e| {
@@ -4665,6 +4676,7 @@ mod tests {
         assert_eq!(loaded.card_guide_corners, "square");
         assert_eq!(loaded.corner_radius, "modern");
         assert_eq!(loaded.custom_corner_radius_mm, 2.5);
+        assert_eq!(loaded.card_guide_offset_mm, 0.0);
 
         let settings = ProjectSettings {
             page_guide_width_pt: Some(1.5),
@@ -4675,10 +4687,12 @@ mod tests {
             card_guide_corners: "rounded".to_string(),
             corner_radius: "custom".to_string(),
             custom_corner_radius_mm: 3.2,
+            card_guide_offset_mm: 0.75,
             ..ProjectSettings::default()
         };
         update_project_row(&conn, id, "", &settings).expect("update");
         let loaded = load_project(&conn, id).expect("load").settings;
+        assert_eq!(loaded.card_guide_offset_mm, 0.75);
         assert_eq!(loaded.corner_radius, "custom");
         assert_eq!(loaded.custom_corner_radius_mm, 3.2);
         assert_eq!(loaded.page_guide_width_pt, Some(1.5));
@@ -4718,6 +4732,7 @@ mod tests {
             "card_guide_corners",
             "corner_radius",
             "custom_corner_radius_mm",
+            "card_guide_offset_mm",
         ] {
             obj.remove(key);
         }
@@ -4728,6 +4743,7 @@ mod tests {
         assert_eq!(settings.card_guide_corners, "square");
         assert_eq!(settings.corner_radius, "modern");
         assert_eq!(settings.custom_corner_radius_mm, 2.5);
+        assert_eq!(settings.card_guide_offset_mm, 0.0);
     }
 
     #[test]

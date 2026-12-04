@@ -477,6 +477,10 @@ class PageLayout:
     card_guide_corners: GuideCorners = GuideCorners.SQUARE
     corner_radius: CornerRadius = CornerRadius.MODERN
     custom_corner_radius_mm: float = CARD_CORNER_RADIUS_MM
+    # How far Card Guides sit out from the trim line, onto the bleed.
+    # Already limited so the stroke stays on the bleed (see
+    # resolve_page_layout).
+    card_guide_offset_mm: float = 0.0
 
 
 def resolve_page_layout(
@@ -500,6 +504,7 @@ def resolve_page_layout(
     card_guide_corners: GuideCorners = GuideCorners.SQUARE,
     corner_radius: CornerRadius = CornerRadius.MODERN,
     custom_corner_radius_mm: float = CARD_CORNER_RADIUS_MM,
+    card_guide_offset_mm: float = 0.0,
 ) -> PageLayout:
     """Resolve a full print-grid geometry from freely user-configurable
     dimensions. Does NOT raise if the grid doesn't fit the page — unlike
@@ -510,6 +515,12 @@ def resolve_page_layout(
 
     `page_guide_width_pt` defaults to the Card Guides' width — the two
     kinds shared one width before they could be set apart.
+
+    `card_guide_offset_mm` is silently limited so the whole Card Guide
+    stroke stays on the bleed: at most `bleed_mm` less the stroke's width.
+    The offset moves the guides onto the bleed, it never adds any; capped
+    at `bleed_mm` alone, the stroke would sit just outside the bleed, and
+    a square "+" would put its crossing past the bleed's corner.
     """
     if page_w_mm <= 0 or page_h_mm <= 0:
         raise ValueError("Page width/height must be positive")
@@ -517,6 +528,8 @@ def resolve_page_layout(
         raise ValueError("Columns/rows must be positive")
     if bleed_mm < 0 or spacing_x_mm < 0 or spacing_y_mm < 0:
         raise ValueError("Bleed/spacing must not be negative")
+    if card_guide_offset_mm < 0:
+        raise ValueError("Card Guide offset must not be negative")
 
     bled_card_w = CARD_WIDTH_MM + 2 * bleed_mm
     bled_card_h = CARD_HEIGHT_MM + 2 * bleed_mm
@@ -555,6 +568,9 @@ def resolve_page_layout(
         card_guide_corners=card_guide_corners,
         corner_radius=corner_radius,
         custom_corner_radius_mm=custom_corner_radius_mm,
+        card_guide_offset_mm=min(
+            card_guide_offset_mm, max(0.0, bleed_mm - guide_width_pt / 72 * MM_PER_IN)
+        ),
     )
 
 
@@ -670,6 +686,12 @@ def _draw_cut_marks(
     ordering: even indices are leading (left/top) edges, odd are trailing
     (right/bottom).
 
+    Card Guides are then moved a further layout.card_guide_offset_mm out
+    onto the bleed, so a cut a little off the trim line still leaves no
+    guide ink on the card. A rounded mark keeps the card corner's centre
+    and grows its radius by the same amount. Page Guides stay on the
+    trim line.
+
     `keep_out` (registration-mark zones, see registration_keep_out) clips
     Page Guides only: they are the ones that run out to the page edge and
     through the corners the cutter scans. Card Guides stay inside the grid.
@@ -759,6 +781,10 @@ def _draw_cut_marks(
     if card_guides:
         width_mm = layout.guide_width_pt / 72 * MM_PER_IN
         half = width_mm / 2
+        # Half the stroke puts the ink's inner edge on the trim line; the
+        # offset moves it that much further out. Below, `half` is only
+        # ever used for this outward distance, never for the stroke.
+        half += layout.card_guide_offset_mm
         xs, ys = nudged(trim_xs, half), nudged(trim_ys, half)
         length = layout.guide_length_mm
         line_style = layout.card_guide_line

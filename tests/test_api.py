@@ -2174,6 +2174,28 @@ def test_page_preview_echoes_the_guide_styles(client: TestClient, tmp_path: Path
     assert styled["card_guide_corners"] == "rounded"
 
 
+def test_page_preview_echoes_the_card_guide_offset_limited_to_the_bleed(
+    client: TestClient, tmp_path: Path
+) -> None:
+    db_path = os.environ["PROXY_SCALER_DB_PATH"]
+    _write_gallery_item(tmp_path, db_path, "tag-a")
+
+    plain = client.post("/api/pdf/preview/page", json=_pdf_layout_body()).json()
+    assert plain["card_guide_offset_mm"] == 0.0
+    within = client.post(
+        "/api/pdf/preview/page", json=_pdf_layout_body(bleed_mm=1.0, card_guide_offset_mm=0.5)
+    ).json()
+    assert within["card_guide_offset_mm"] == 0.5
+    past = client.post(
+        "/api/pdf/preview/page", json=_pdf_layout_body(bleed_mm=1.0, card_guide_offset_mm=1.5)
+    ).json()
+    # Less the stroke width (0.75pt default), so the guide stays on the bleed.
+    assert past["card_guide_offset_mm"] == pytest.approx(1.0 - 0.75 / 72 * 25.4)
+
+    negative = client.post("/api/pdf/preview", json=_pdf_layout_body(card_guide_offset_mm=-0.25))
+    assert negative.status_code == 422
+
+
 def test_a_malformed_guide_color_is_rejected(client: TestClient) -> None:
     for bad in ("green", "#00AA5", "00AA50", "#00AA5G"):
         response = client.post("/api/pdf/preview", json=_pdf_layout_body(card_guide_color=bad))
@@ -2190,6 +2212,28 @@ def test_styled_guides_render(client: TestClient, tmp_path: Path) -> None:
         ),
     )
     assert response.status_code == 200
+
+
+def test_offset_card_guides_render(client: TestClient, tmp_path: Path) -> None:
+    """An offset past the bleed is limited, not rejected."""
+    db_path = os.environ["PROXY_SCALER_DB_PATH"]
+    _write_gallery_item(tmp_path, db_path, "tag-a")
+    response = client.post(
+        "/api/pdf",
+        json=_pdf_layout_body(
+            bleed_mm=1.0, card_guide_offset_mm=1.5, card_guide_corners="rounded"
+        ),
+    )
+    assert response.status_code == 200
+
+
+def test_card_guide_offset_leaves_the_cut_file_alone(client: TestClient) -> None:
+    """The offset moves printed ink only: the cutter still cuts on the
+    trim line."""
+    plain = client.post("/api/pdf/cut-file", json=_pdf_layout_body())
+    offset = client.post("/api/pdf/cut-file", json=_pdf_layout_body(card_guide_offset_mm=1.0))
+    assert plain.status_code == offset.status_code == 200
+    assert offset.content == plain.content
 
 
 def test_blank_reverses_need_no_back_image(client: TestClient, tmp_path: Path) -> None:

@@ -556,6 +556,10 @@ export interface PdfLayoutRequest {
   card_guide_corners?: GuideCorners;
   corner_radius?: CornerRadius;
   custom_corner_radius_mm?: number;
+  // How far Card Guides sit out from the trim line, onto the bleed; the
+  // server limits it to fit the bleed. Only send it after
+  // serverSupportsCardGuideOffset(): older servers drop it silently.
+  card_guide_offset_mm?: number;
 
   // Electronic cutter — registration marks for a cutting machine. All
   // optional: the server defaults them. Only send a cutter other than
@@ -745,6 +749,9 @@ export interface PdfPagePreview {
   card_guide_corners?: GuideCorners;
   corner_radius?: CornerRadius;
   custom_corner_radius_mm?: number;
+  /** Already limited to fit the bleed. Absent from servers older than the
+   *  offset — the guides sit on the trim line. */
+  card_guide_offset_mm?: number;
   /** The rounded Card Guides' radius for a cell with no slot; a slot's
    *  own corner_radius_mm overrides it. Absent from servers older than
    *  Radius — the preview uses its own constant. */

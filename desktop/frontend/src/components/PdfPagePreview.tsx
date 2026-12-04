@@ -98,7 +98,8 @@ function clipEdgeSegment(
 // guide is nudged outward from its card by half its own (mm) stroke width,
 // so the ink's inner edge sits on the trim line instead of straddling it —
 // even indices in cardTrimEdges are leading (left/top) edges, odd are
-// trailing (right/bottom).
+// trailing (right/bottom). Card Guides then move card_guide_offset_mm
+// further out onto the bleed; Page Guides don't.
 //
 // Drawn as one SVG over the page: dashes and arcs come for free, and the
 // square line caps match the PDF's.
@@ -185,7 +186,10 @@ function CutMarks({ preview, scale }: { preview: PdfPagePreviewData; scale: numb
 
   if (!preview.hide_card_guides) {
     const widthMm = ptToMm(preview.guide_width_pt);
-    const halfMm = widthMm / 2;
+    // Half the stroke puts the ink's inner edge on the trim line; the
+    // offset (already limited by the server to fit the bleed) moves it that
+    // much further out. Only used as that outward distance below.
+    const halfMm = widthMm / 2 + (preview.card_guide_offset_mm ?? 0);
     const xs = nudged(trimXs, halfMm);
     const ys = nudged(trimYs, halfMm);
     const len = preview.guide_length_mm;

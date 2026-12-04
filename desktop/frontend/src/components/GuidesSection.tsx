@@ -11,7 +11,7 @@
 import type { ReactNode } from "react";
 import type { ProjectSettings } from "../api/project";
 import type { CornerRadius, GuideCorners, GuideLine } from "../api/types";
-import { GUIDE_STYLES_MIN_SERVER_VERSION } from "../config";
+import { CARD_GUIDE_OFFSET_MIN_SERVER_VERSION, GUIDE_STYLES_MIN_SERVER_VERSION } from "../config";
 import ColorInput from "./ColorInput";
 import NumberInput from "./NumberInput";
 import SelectMenu from "./SelectMenu";
@@ -28,6 +28,7 @@ type GuideSettings = Pick<
   | "card_guide_corners"
   | "corner_radius"
   | "custom_corner_radius_mm"
+  | "card_guide_offset_mm"
   | "hide_card_guides_front"
   | "hide_page_guides_front"
   | "hide_card_guides_back"
@@ -36,6 +37,12 @@ type GuideSettings = Pick<
 
 const BACKS_OFF_TITLE = "Turn on Back Printing to print back pages";
 const STYLES_UNSUPPORTED_TITLE = `Needs a v${GUIDE_STYLES_MIN_SERVER_VERSION} or newer generation server`;
+const OFFSET_UNSUPPORTED_TITLE = `Needs a v${CARD_GUIDE_OFFSET_MIN_SERVER_VERSION} or newer generation server`;
+const OFFSET_TITLE =
+  "Moves each Card Guide this far out from the card's trim line, onto the bleed, " +
+  "so a cut that lands slightly off the line doesn't leave guide ink on the card. " +
+  "This does not add bleed: the offset is capped so the guide stays on the bleed. " +
+  "Raise Bleed if you need more room.";
 export const ALPHA_CUT_FILE_NOTE =
   "Sheets With Alpha Cards Get Their Own Cut File — Downloads as a ZIP, One SVG per Sheet";
 const RADIUS_TITLE =
@@ -149,6 +156,7 @@ export default function GuidesSection({
   onChange,
   backPrinting,
   stylesSupported,
+  offsetSupported,
 }: {
   values: GuideSettings;
   onChange: <K extends keyof GuideSettings>(key: K, value: GuideSettings[K]) => void;
@@ -157,6 +165,8 @@ export default function GuidesSection({
    *  Guides' width and length (which every server understands) and the
    *  visibility flags stay editable. */
   stylesSupported: boolean;
+  /** False against a server older than the Card Guide offset. */
+  offsetSupported: boolean;
 }) {
   const styleTitle = stylesSupported ? undefined : STYLES_UNSUPPORTED_TITLE;
   const notApplicable = <span className="guides-na" aria-hidden="true">—</span>;
@@ -289,6 +299,23 @@ export default function GuidesSection({
           value={values.guide_length_mm}
           onChange={(v) => onChange("guide_length_mm", v)}
         />
+        {notApplicable}
+
+        <span className="guides-row-label">
+          Offset (mm){" "}
+          <span className="hint" title={OFFSET_TITLE}>
+            (?)
+          </span>
+        </span>
+        <div title={offsetSupported ? undefined : OFFSET_UNSUPPORTED_TITLE}>
+          <NumberInput
+            step={0.25}
+            min={0}
+            value={values.card_guide_offset_mm}
+            onChange={(v) => onChange("card_guide_offset_mm", v)}
+            disabled={!offsetSupported}
+          />
+        </div>
         {notApplicable}
 
         <div className="guides-rule" />
