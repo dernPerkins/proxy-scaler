@@ -206,11 +206,13 @@ def test_draw_cut_marks_uses_both_colors() -> None:
     assert pdf.draw_color.b == pytest.approx(b, abs=1e-6)
 
 
-def test_draw_cut_marks_ink_stays_off_the_cards() -> None:
+@pytest.mark.parametrize("offset", [0.0, 1.0])
+def test_draw_cut_marks_ink_stays_off_the_cards(offset: float) -> None:
     """Every guide stroke must sit fully outside every card's trim box —
     flush against it is fine (that's the design: card edge, then guide),
     but any ink inside the box would survive a clean cut as a colored
-    hairline on the card's border."""
+    hairline on the card's border. A Card Guide offset only moves them
+    further out."""
     from proxy_scaler.pdf_layout import _draw_cut_marks
 
     class _RecordingPdf:
@@ -230,7 +232,7 @@ def test_draw_cut_marks_ink_stays_off_the_cards() -> None:
                 (min(x1, x2) - half, min(y1, y2) - half, max(x1, x2) + half, max(y1, y2) + half)
             )
 
-    layout = _a4_portrait_layout()
+    layout = _a4_portrait_layout(card_guide_offset_mm=offset)
     pdf = _RecordingPdf()
     _draw_cut_marks(pdf, layout)  # type: ignore[arg-type]
     assert pdf.strokes
@@ -250,6 +252,113 @@ def test_draw_cut_marks_ink_stays_off_the_cards() -> None:
                     f"overlaps card ({col},{row}) trim box "
                     f"({bx0:.4f}, {by0:.4f})-({bx1:.4f}, {by1:.4f})"
                 )
+
+
+def test_card_guide_offset_is_limited_to_the_bleed() -> None:
+    """Limited so the whole stroke stays on the bleed: bleed less the
+    Card Guides' stroke width (0.75pt ≈ 0.2646mm by default)."""
+    stroke = 0.75 / 72 * 25.4
+    assert _a4_portrait_layout(bleed_mm=1.0, card_guide_offset_mm=0.5).card_guide_offset_mm == 0.5
+    capped = _a4_portrait_layout(bleed_mm=1.0, card_guide_offset_mm=1.5).card_guide_offset_mm
+    assert capped == pytest.approx(1.0 - stroke)
+    wide = _a4_portrait_layout(bleed_mm=1.0, guide_width_pt=2.0, card_guide_offset_mm=1.5)
+    assert wide.card_guide_offset_mm == pytest.approx(1.0 - 2.0 / 72 * 25.4)
+    # A bleed thinner than the stroke leaves no room: the guide stays on
+    # the trim line.
+    assert _a4_portrait_layout(bleed_mm=0.1, card_guide_offset_mm=1.0).card_guide_offset_mm == 0.0
+    assert _a4_portrait_layout(bleed_mm=0.0, card_guide_offset_mm=1.0).card_guide_offset_mm == 0.0
+    with pytest.raises(ValueError):
+        _a4_portrait_layout(card_guide_offset_mm=-0.25)
+
+
+def test_square_card_guide_corner_stays_on_the_bleed_at_the_largest_offset() -> None:
+    """Regression: capped at the bleed alone, a square "+" put its
+    crossing — and the stroke around it — just past the bleed's corner.
+    Each "+" is drawn out from its crossing, so (x1, y1) is the crossing;
+    its stroke must lie inside the bled card that corner belongs to."""
+    from proxy_scaler.pdf_layout import _MARK_COLOR, _draw_cut_marks
+
+    layout = _a4_portrait_layout(bleed_mm=1.0, card_guide_offset_mm=1.5)
+    rec = _StyleRecorder()
+    _draw_cut_marks(rec, layout, page_guides=False)  # type: ignore[arg-type]
+    half = rec.line_width / 2
+    crossings = {
+        (c["x1"], c["y1"]) for c in rec.calls if c["kind"] == "line" and c["color"] == _MARK_COLOR
+    }
+    assert crossings
+
+    xs = _card_trim_edges(
+        layout.cols, layout.cell_w_mm, layout.bleed_mm, layout.margin_x_mm, layout.bled_card_w_mm
+    )
+    ys = _card_trim_edges(
+        layout.rows, layout.cell_h_mm, layout.bleed_mm, layout.margin_y_mm, layout.bled_card_h_mm
+    )
+    eps = 1e-9
+
+    def on_bleed(value: float, edges: list[float]) -> bool:
+        # Leading edges' bleed runs outward (down), trailing ones' up.
+        return any(
+            (e - layout.bleed_mm - eps <= value - half and value + half <= e + eps)
+            if i % 2 == 0
+            else (e - eps <= value - half and value + half <= e + layout.bleed_mm + eps)
+            for i, e in enumerate(edges)
+        )
+
+    for x, y in crossings:
+        assert on_bleed(x, xs) and on_bleed(y, ys), (x, y)
+
+
+def test_card_guide_offset_moves_only_card_guides_out() -> None:
+    """Square Card Guides move `offset` further out from each trim edge
+    than they sit without one; Page Guides don't move."""
+    from proxy_scaler.pdf_layout import _MARK_COLOR, _draw_cut_marks
+
+    def lines(layout) -> tuple[set, set]:
+        rec = _StyleRecorder()
+        _draw_cut_marks(rec, layout)  # type: ignore[arg-type]
+        card, page = set(), set()
+        for c in rec.calls:
+            coords = (round(c["x1"], 6), round(c["y1"], 6))
+            (card if c["color"] == _MARK_COLOR else page).add(coords)
+        return card, page
+
+    offset = 0.5
+    base_card, base_page = lines(_a4_portrait_layout())
+    moved_card, moved_page = lines(_a4_portrait_layout(card_guide_offset_mm=offset))
+    assert moved_page == base_page
+
+    # Every "+" is drawn from its corner, so (x1, y1) is the corner point.
+    # Leading edges (left/top) move by -offset, trailing by +offset.
+    xs = sorted({x for x, _ in base_card})
+    ys = sorted({y for _, y in base_card})
+    shift = lambda vals: {
+        v: round(v + (offset if i % 2 else -offset), 6) for i, v in enumerate(vals)
+    }
+    sx, sy = shift(xs), shift(ys)
+    assert moved_card == {(sx[x], sy[y]) for x, y in base_card}
+
+
+def test_card_guide_offset_grows_rounded_arcs_about_the_same_centre() -> None:
+    from proxy_scaler.pdf_layout import GuideCorners, _draw_cut_marks
+
+    def arcs(layout) -> dict:
+        rec = _StyleRecorder()
+        _draw_cut_marks(rec, layout, page_guides=False)  # type: ignore[arg-type]
+        out = {}
+        for c in rec.calls:
+            if c["kind"] == "arc":
+                r = c["a"] / 2
+                out[(round(c["x"] + r, 6), round(c["y"] + r, 6))] = r
+        return out
+
+    offset = 0.5
+    base = arcs(_a4_portrait_layout(card_guide_corners=GuideCorners.ROUNDED))
+    moved = arcs(
+        _a4_portrait_layout(card_guide_corners=GuideCorners.ROUNDED, card_guide_offset_mm=offset)
+    )
+    assert moved.keys() == base.keys()
+    for centre, r in base.items():
+        assert moved[centre] == pytest.approx(r + offset)
 
 
 class _StyleRecorder:
@@ -573,6 +682,21 @@ def test_styled_guides_render_into_a_real_pdf() -> None:
         card_guide_corners=GuideCorners.ROUNDED,
         card_guide_line=GuideLine.DASHED,
         page_guide_line=GuideLine.DASHED,
+    )
+    pdf = FPDF(orientation="portrait", unit="mm", format=(layout.page_w_mm, layout.page_h_mm))
+    pdf.add_page()
+    _draw_cut_marks(pdf, layout)
+    assert bytes(pdf.output())
+
+
+@pytest.mark.parametrize("corners", ["square", "rounded"])
+def test_offset_card_guides_render_into_a_real_pdf(corners: str) -> None:
+    from proxy_scaler.pdf_layout import GuideCorners, GuideLine, _draw_cut_marks
+
+    layout = _a4_portrait_layout(
+        card_guide_corners=GuideCorners(corners),
+        card_guide_line=GuideLine.DASHED,
+        card_guide_offset_mm=0.75,
     )
     pdf = FPDF(orientation="portrait", unit="mm", format=(layout.page_w_mm, layout.page_h_mm))
     pdf.add_page()

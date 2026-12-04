@@ -80,6 +80,7 @@ const PDF_FIELDS = {
   card_guide_corners: oneOf("square", "rounded"),
   corner_radius: oneOf("modern", "alpha_cards", "all_cards", "custom"),
   custom_corner_radius_mm: isNumber,
+  card_guide_offset_mm: isNumber,
   back_printing: isBool,
   back_faces_as_reverse: isBool,
   reverse_fill: oneOf("back_image", "blank"),
