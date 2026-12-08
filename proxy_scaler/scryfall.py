@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from dataclasses import dataclass
@@ -10,7 +11,10 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import requests
 
+from . import debuglog
 from .decklist import DeckEntry
+
+log = logging.getLogger(__name__)
 
 SCRYFALL_API = "https://api.scryfall.com"
 USER_AGENT = "proxy-scaler/0.1.0 (https://proxy-scaler.com)"
@@ -156,11 +160,20 @@ class ScryfallClient:
     def _get(self, path: str, params: dict[str, str] | None = None) -> dict[str, Any]:
         self._throttle()
         url = f"{SCRYFALL_API}{path}"
-        resp = self._session.get(url, params=params, timeout=30)
+        started = time.monotonic()
+        try:
+            resp = self._session.get(url, params=params, timeout=30)
+        except requests.RequestException as exc:
+            debuglog.http_failure(log, "GET", url, None, started, exc)
+            raise
         self._last_request = time.monotonic()
         if resp.status_code == 404:
+            # A miss, not a failure — lookups try another strategy on it —
+            # but still worth a line when tracing why a card resolved oddly.
+            debuglog.http_failure(log, "GET", url, 404, started, params)
             raise ScryfallNotFound(f"Card not found: {url} params={params}")
         if not resp.ok:
+            debuglog.http_failure(log, "GET", url, resp.status_code, started, params)
             raise ScryfallError(
                 f"Scryfall HTTP {resp.status_code} for {url}: {resp.text[:200]}"
             )
@@ -169,9 +182,15 @@ class ScryfallClient:
     def _post(self, path: str, json: dict[str, Any]) -> dict[str, Any]:
         self._throttle()
         url = f"{SCRYFALL_API}{path}"
-        resp = self._session.post(url, json=json, timeout=30)
+        started = time.monotonic()
+        try:
+            resp = self._session.post(url, json=json, timeout=30)
+        except requests.RequestException as exc:
+            debuglog.http_failure(log, "POST", url, None, started, exc)
+            raise
         self._last_request = time.monotonic()
         if not resp.ok:
+            debuglog.http_failure(log, "POST", url, resp.status_code, started, None)
             raise ScryfallError(
                 f"Scryfall HTTP {resp.status_code} for {url}: {resp.text[:200]}"
             )
@@ -607,8 +626,14 @@ def _worker_url(url: str) -> str | None:
 
 
 def _get_image(sess: requests.Session, url: str, timeout) -> bytes:
-    resp = sess.get(url, timeout=timeout)
+    started = time.monotonic()
+    try:
+        resp = sess.get(url, timeout=timeout)
+    except requests.RequestException as exc:
+        debuglog.http_failure(log, "GET", url, None, started, exc)
+        raise
     if not resp.ok:
+        debuglog.http_failure(log, "GET", url, resp.status_code, started, None)
         raise ScryfallError(
             f"Scryfall HTTP {resp.status_code} downloading {url}: {resp.text[:200]}"
         )

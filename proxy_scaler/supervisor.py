@@ -16,6 +16,8 @@ PyInstaller) into the desktop app's local-mode sidecar binary.
 from __future__ import annotations
 
 import argparse
+import faulthandler
+import logging
 import os
 import signal
 import subprocess
@@ -26,7 +28,9 @@ from pathlib import Path
 
 import requests
 
-from . import db
+from . import db, debuglog
+
+log = logging.getLogger(__name__)
 
 DEFAULT_HOST = "127.0.0.1"
 # Deliberately not 8000/8080/8888/9000/etc — those collide with a long list
@@ -130,8 +134,43 @@ def _child_command(role: str, extra_args: list[str] | None = None) -> list[str]:
     if role == "worker":
         return [sys.executable, "-u", "-m", "proxy_scaler.worker"]
     if role == "api":
-        return [sys.executable, "-m", "uvicorn", "proxy_scaler.api:app", *extra_args]
+        cmd = [sys.executable, "-m", "uvicorn", "proxy_scaler.api:app", *extra_args]
+        uvicorn_level = debuglog.uvicorn_log_level()
+        if uvicorn_level is not None:
+            # uvicorn's own loggers (startup, request errors, the access
+            # log) are configured by uvicorn, not by debuglog.setup. A
+            # frozen api role gets the same via uvicorn.run's log_level in
+            # frozen_main, which reads the inherited env var itself.
+            cmd += ["--log-level", uvicorn_level]
+        return cmd
+    if role == "device-probe":
+        # faulthandler: a GPU driver crashing this child should still say
+        # where (see device_probe.py). Frozen builds enable it in
+        # frozen_main instead, since a frozen binary ignores -X.
+        return [sys.executable, "-X", "faulthandler", "-m", "proxy_scaler.device_probe"]
     raise ValueError(f"unknown role: {role!r}")
+
+
+# What every role writes to its std streams: UTF-8, which is what the
+# desktop app decodes them as, and never an exception for a character the
+# encoding can't hold.
+CHILD_IO_ENCODING = "utf-8:backslashreplace"
+
+
+def _std_streams_for_child() -> dict:
+    """This process's stdout/stderr as Popen arguments, for the ones that
+    are backed by a real OS handle. A stream with none (pythonw, a test's
+    in-memory capture) is left out, which keeps Popen's default for it."""
+    streams: dict = {}
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        try:
+            stream.flush()
+            stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            continue
+        streams[name] = stream
+    return streams
 
 
 def _spawn(cmd: list[str], *, env: dict[str, str] | None = None) -> subprocess.Popen:
@@ -160,15 +199,35 @@ def _spawn(cmd: list[str], *, env: dict[str, str] | None = None) -> subprocess.P
         # hint as to why. Setting it here keeps every child's console state
         # consistent with the parent's instead of letting Windows try to
         # attach one. Harmless when a console *is* present (running
-        # proxy-scaler-serve from a terminal): child output still reaches
-        # the inherited stdout/stderr handles, which is what the supervisor
-        # and the desktop app both read.
+        # proxy-scaler-serve from a terminal).
         kwargs["creationflags"] = (
             subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
         )
+        # ...but CREATE_NO_WINDOW also gives the child a (hidden) console of
+        # its own, and a child started without explicit std handles writes
+        # to that console, not to ours. Every line the API server, worker
+        # and GPU probe wrote (their Debug Mode logging, uvicorn's errors,
+        # faulthandler's native-crash tracebacks) went nowhere: the desktop
+        # app's log held only this supervisor's lines. Handing the child our
+        # own stdout/stderr puts its output in the stream the app reads.
+        # stdin is never the child's to read: the supervisor's stdin is its
+        # shutdown trigger, so children get DEVNULL.
+        kwargs["stdin"] = subprocess.DEVNULL
+        kwargs.update(_std_streams_for_child())
+        # A pipe, unlike a console, gets Python's locale encoding (cp1252),
+        # strict on stdout: a print() of a card name it can't encode (the
+        # "꞉" in Ratonhnhaké꞉ton) raised UnicodeEncodeError and killed the
+        # worker, and what it could encode reached the app, which reads
+        # UTF-8, garbled. Frozen roles also set this up in frozen_main;
+        # this covers the unfrozen children (and anything they spawn).
+        child_env = dict(kwargs.get("env") or os.environ)
+        child_env.setdefault("PYTHONIOENCODING", CHILD_IO_ENCODING)
+        kwargs["env"] = child_env
     else:
         kwargs["start_new_session"] = True
-    return subprocess.Popen(cmd, **kwargs)
+    proc = subprocess.Popen(cmd, **kwargs)
+    log.debug("spawned pid %s: %s", proc.pid, cmd)
+    return proc
 
 
 def _wait_for_health(
@@ -509,6 +568,7 @@ def main(
                     # a fresh process to release GPU memory. Not a crash —
                     # no task is failed and the crash budget is untouched.
                     print("worker restarting to release GPU memory.", file=sys.stderr)
+                    log.debug("worker pid %s exited %s (recycle); respawning", proc.pid, code)
                     worker_proc = _spawn(_child_command("worker"), env=worker_env or None)
                     children[1] = worker_proc
                     if job is not None:
@@ -530,6 +590,13 @@ def main(
                             f"({worker_respawns}/{WORKER_MAX_RESPAWNS}).",
                             file=sys.stderr,
                         )
+                        log.debug(
+                            "worker pid %s crashed with code %s; respawn %d/%d",
+                            proc.pid,
+                            code,
+                            worker_respawns,
+                            WORKER_MAX_RESPAWNS,
+                        )
                         worker_proc = _spawn(_child_command("worker"), env=worker_env or None)
                         children[1] = worker_proc
                         if job is not None:
@@ -539,6 +606,15 @@ def main(
                 print(
                     f"{name} exited unexpectedly (code {code}); shutting down.",
                     file=sys.stderr,
+                )
+                # debug, not error: the print above already says it in
+                # every mode; this only adds the pid and respawn count.
+                log.debug(
+                    "%s pid %s exited with code %s (respawns used: %d); shutting down",
+                    name,
+                    proc.pid,
+                    code,
+                    worker_respawns,
                 )
                 exit_code = code or 1
                 shutdown_event.set()
@@ -565,6 +641,9 @@ def main(
             # forever; _terminate's own taskkill fallback has already had
             # its say well before this expires.
             stopper.join(timeout=SHUTDOWN_GRACE_S + 5.0)
+        if log.isEnabledFor(logging.DEBUG):
+            for proc in children:
+                log.debug("child pid %s exit code at shutdown: %s", proc.pid, proc.poll())
         print("Shutdown complete.")
 
     return exit_code
@@ -643,6 +722,8 @@ def cli_main(argv: list[str] | None = None) -> int:
         ),
     )
     args = parser.parse_args(argv)
+    # Idempotent: a frozen build already set this up in frozen_main.
+    debuglog.setup("supervisor")
 
     if args.bind_all:
         if args.host:
@@ -669,6 +750,10 @@ def cli_main(argv: list[str] | None = None) -> int:
         # derive the concrete paths here instead of relying on them.
         db_path = db_path or str(root / "proxy_scaler.db")
         worker_lock_path = worker_lock_path or str(root / "worker.lock")
+        # The debug header was written before the arguments were read (a
+        # frozen build sets logging up before cli_main even runs), so for
+        # --data-dir it named the default root. Say which one is in use.
+        log.debug("data root in use=%s db=%s", root, db_path)
 
     if host not in ("127.0.0.1", "localhost", "::1"):
         print(
@@ -702,9 +787,44 @@ def frozen_main() -> int:
     instead of naively re-invoking itself as `python -m X`, which
     doesn't mean anything to a frozen bootloader (see _child_command's
     docstring for the bug that caused)."""
+    # A native crash (a GPU driver's access violation, say) otherwise ends
+    # a role with only an exit code in the log. faulthandler prints the
+    # Python stack of every thread first; on Windows it already skips
+    # C++/COM exceptions that get handled, so torch and ONNX Runtime don't
+    # spam it.
+    try:
+        faulthandler.enable()
+    except (RuntimeError, ValueError):  # no usable stderr
+        pass
+    # Every role's stdout, the supervisor's included, is the desktop app's
+    # pipe (children share it, see _spawn), which Python block-buffers:
+    # print() lines ("Processing task …") would reach the log in 8 KB
+    # bursts, out of order with the line-buffered stderr and stamped with
+    # the wrong time, and a native crash would lose the unflushed tail.
+    # The unfrozen worker gets the same from -u.
+    #
+    # And UTF-8, never raising: a pipe gets the locale encoding (cp1252 on
+    # Windows), strict on stdout, so a card name it can't encode crashed a
+    # print() and the ones it could reached the app (which decodes UTF-8)
+    # garbled. See CHILD_IO_ENCODING; unfrozen children get it from _spawn.
+    encoding, errors = CHILD_IO_ENCODING.split(":")
+    for stream, line_buffering in ((sys.stdout, True), (sys.stderr, None)):
+        try:
+            stream.reconfigure(
+                encoding=encoding, errors=errors, line_buffering=line_buffering
+            )
+        except (AttributeError, ValueError):  # no stream, or not a text stream
+            pass
     if len(sys.argv) >= 3 and sys.argv[1] == "--role":
         role = sys.argv[2]
         remaining = sys.argv[3:]
+        # Before any role imports its heavy modules, so a debug log shows
+        # the header even when torch's import is what dies.
+        debuglog.setup(role)
+        if role == "device-probe":
+            from . import device_probe
+
+            return device_probe.main()
         if role == "worker":
             from . import worker
 
@@ -729,11 +849,19 @@ def frozen_main() -> int:
             # form re-resolves the import inside uvicorn's own reload/
             # worker machinery, which is an unnecessary extra thing to
             # trust working correctly inside a frozen build.
-            uvicorn.run(fastapi_app, host=host, port=port)
+            uvicorn.run(
+                fastapi_app,
+                host=host,
+                port=port,
+                # None (Debug Mode off) keeps uvicorn's default (info)
+                # exactly as before.
+                log_level=debuglog.uvicorn_log_level(),
+            )
             return 0
         print(f"unknown role: {role!r}", file=sys.stderr)
         return 1
 
+    debuglog.setup("supervisor")
     return cli_main()
 
 

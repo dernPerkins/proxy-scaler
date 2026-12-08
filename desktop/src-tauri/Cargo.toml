@@ -1,6 +1,6 @@
 [package]
 name = "proxy-scaler-spike"
-version = "0.6.0"
+version = "0.6.1"
 description = "proxy-scaler desktop app: decklist import, upscaled proxy generation, and PDF export"
 edition = "2021"
 
@@ -49,6 +49,9 @@ sha2 = "0.10"
 # payload and the hash it must match. Verify-only and dependency-free —
 # the same crate Tauri's own updater plugin verifies with.
 minisign-verify = "0.2"
+# Local-time stamps in Debug Mode's log (debug_log.rs) — already in the
+# dependency tree via tauri, so this adds no new download.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 # fullscreen_menu.rs reads NSScreen.safeAreaInsets (the notch height) off the
 # main window, hides the menu bar and Dock outright in true full screen, and

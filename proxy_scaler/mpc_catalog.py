@@ -24,6 +24,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -37,6 +38,7 @@ from typing import Any, Iterator
 
 import requests
 
+from . import debuglog
 from . import mpc_catalog_jobs as jobs
 from .art_sources import (
     MAXIMUM_DPI,
@@ -51,6 +53,8 @@ from .art_sources import (
     CatalogMissing,
 )
 from .db import _DATA_ROOT
+
+log = logging.getLogger(__name__)
 
 
 CATALOG_URL = "https://catalog.proxy-scaler.com/"
@@ -355,20 +359,25 @@ def fetch_manifest(
         and time.monotonic() - cached[0] < MANIFEST_TTL_S
     ):
         return cached[2]
+    # A query that changes every minute: the manifest is rewritten in
+    # place each day, and an edge cache holding an old copy (seen: days
+    # old, under a cache rule meant for the immutable shards) points at
+    # shards a later crawl has already deleted. The shards themselves
+    # are content-addressed, so they cache forever as they should.
+    url = f"{base}manifest.json?fresh={int(time.time()) // 60}"
+    started = time.monotonic()
+    resp = None
     try:
-        # A query that changes every minute: the manifest is rewritten in
-        # place each day, and an edge cache holding an old copy (seen: days
-        # old, under a cache rule meant for the immutable shards) points at
-        # shards a later crawl has already deleted. The shards themselves
-        # are content-addressed, so they cache forever as they should.
         resp = _session(session).get(
-            f"{base}manifest.json?fresh={int(time.time()) // 60}",
+            url,
             headers={"User-Agent": USER_AGENT},
             timeout=TIMEOUT_S,
         )
         resp.raise_for_status()
         data = resp.json()
     except (requests.RequestException, ValueError) as exc:
+        status = getattr(resp, "status_code", None)
+        debuglog.http_failure(log, "GET", url, status, started, exc)
         raise CatalogError("Couldn't reach the MPC Fill catalog.") from exc
     manifest = parse_manifest(data)
     with _manifest_lock:
@@ -450,12 +459,20 @@ def _download_shard(
     progress: list[int],
     total: int,
 ) -> bytes:
-    resp = _session(session).get(
-        catalog_url() + source.path,
-        headers={"User-Agent": USER_AGENT},
-        timeout=TIMEOUT_S,
-        stream=True,
-    )
+    url = catalog_url() + source.path
+    started = time.monotonic()
+    try:
+        resp = _session(session).get(
+            url,
+            headers={"User-Agent": USER_AGENT},
+            timeout=TIMEOUT_S,
+            stream=True,
+        )
+    except requests.RequestException as exc:
+        debuglog.http_failure(log, "GET", url, None, started, exc)
+        raise
+    if resp.status_code >= 400:
+        debuglog.http_failure(log, "GET", url, resp.status_code, started, source.name)
     if resp.status_code == 404:
         raise CatalogError(
             f"The catalog's file for {source.name} is gone; a newer catalog has replaced it. "
@@ -477,6 +494,7 @@ def _download_shard(
         progress[0] += len(chunk)
         jobs.update(job_id, bytes_downloaded=progress[0], total_bytes=total)
     if digest.hexdigest() != source.sha256:
+        debuglog.http_failure(log, "GET", url, resp.status_code, started, "checksum mismatch")
         raise CatalogError(
             f"The catalog's copy of {source.name} didn't match its checksum. "
             "Try again later."
@@ -656,15 +674,21 @@ def run_import(
         _remove_live_caches()
         jobs.finish(job_id)
     except jobs.CatalogImportCanceled:
+        log.debug("catalog import job %s canceled", job_id)
         jobs.mark_canceled(job_id)
     except CatalogError as exc:
+        log.debug("catalog import job %s failed: %s", job_id, exc, exc_info=True)
         jobs.fail(job_id, str(exc))
     except requests.RequestException as exc:
+        log.debug("catalog import job %s failed", job_id, exc_info=True)
         jobs.fail(
             job_id,
             f"Couldn't download the MPC Fill catalog ({type(exc).__name__}). Try again later.",
         )
     except Exception as exc:  # noqa: BLE001 — must reach the client as a status
+        # Unexpected, unlike the cases above: the traceback goes to the
+        # server log even with Debug Mode off.
+        log.exception("catalog import job %s failed", job_id)
         jobs.fail(job_id, str(exc))
 
 

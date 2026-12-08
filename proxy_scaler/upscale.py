@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import io
+import logging
 import os
 import sys
+import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -13,6 +15,8 @@ from typing import TYPE_CHECKING
 
 import requests
 from PIL import Image
+
+log = logging.getLogger(__name__)
 
 # torch/spandrel/torchvision are deliberately NOT imported at module scope.
 # This module is on the FastAPI server's import path (via pipeline.py, used
@@ -445,6 +449,12 @@ def parse_model(value: str | UpscaleModel) -> UpscaleModel:
 
 
 def resolve_device() -> torch.device:
+    device = _resolve_device()
+    log.debug("resolved torch device: %s", device)
+    return device
+
+
+def _resolve_device() -> torch.device:
     import torch
 
     if torch.cuda.is_available():
@@ -1699,8 +1709,16 @@ class Upscaler:
         from spandrel import ImageModelDescriptor, ModelLoader
 
         device = resolve_device()
+        started = time.monotonic()
         weights = ensure_weights(self.model_id, self.scale, self.weights_dir)
         descriptor = ModelLoader().load_from_file(str(weights))
+        log.debug(
+            "loaded %s x%s weights from %s in %.2fs",
+            self.model_id.value,
+            self.scale,
+            weights,
+            time.monotonic() - started,
+        )
         if not isinstance(descriptor, ImageModelDescriptor):
             raise TypeError(f"Unexpected model type for {weights}")
         # Must precede the first forward pass AND the .to(device) below —
@@ -1738,8 +1756,17 @@ class Upscaler:
                 self._notify_cpu_fallback()
                 _clear_device_cache(device)
                 descriptor = descriptor.to(torch.device("cpu")).eval()
+                device = torch.device("cpu")
             else:
                 raise
+        log.debug(
+            "model %s x%s ready on %s (dtype %s) after %.2fs",
+            self.model_id.value,
+            self.scale,
+            device,
+            dtype,
+            time.monotonic() - started,
+        )
         return descriptor
 
     def _notify_cpu_fallback(self) -> None:
@@ -1763,6 +1790,16 @@ class Upscaler:
         old = self._device
         _clear_device_cache(old)
         print(f"Falling back to CPU upscale (was {old})…")
+        if log.isEnabledFor(logging.DEBUG):
+            free = _free_cuda_vram()
+            log.debug(
+                "CPU fallback for %s x%s from %s at tile %s (free VRAM %s bytes)",
+                self.model_id.value,
+                self.scale,
+                old,
+                self.tile or "off",
+                free,
+            )
         self._notify_cpu_fallback()
         self._device = torch.device("cpu")
         # bf16 on CPU is emulated/slow — fall all the way back to fp32.
@@ -1841,6 +1878,16 @@ class Upscaler:
                 or not _is_device_memory_error(exc, self._device)
             ):
                 raise
+            # The message only, never exc_info: a record holding the
+            # traceback would pin the failed pass's activations (see the
+            # docstring) for as long as any handler keeps the record.
+            if log.isEnabledFor(logging.DEBUG):
+                log.debug(
+                    "GPU OOM on %s at tile %s: %s",
+                    self._device,
+                    self.tile or "off",
+                    str(exc).splitlines()[0] if str(exc) else type(exc).__name__,
+                )
             if _is_directml_device(self._device):
                 request_worker_recycle(
                     f"out of memory on DirectML at tile {self.tile or 'off'} ({self.model_id.value})"
@@ -1883,6 +1930,17 @@ class Upscaler:
             restore_tile = self._fit_oversized_source(width, height)
             # The one line a user report needs: which capability gates fired.
             print(f"  inference config: {_dtype_label(self._dtype)}, tile {self.tile or 'off'}")
+            log.debug(
+                "upscale %dx%d with %s x%s on %s: tile=%s auto=%s pad=%s",
+                width,
+                height,
+                self.model_id.value,
+                self.scale,
+                self._device,
+                self.tile or "off",
+                self.tile_auto,
+                self.tile_pad,
+            )
             dtype = self._dtype or torch.float32
             tensor = to_tensor(rgb).unsqueeze(0).to(self._device, dtype)
             self._reset_peak_memory_stats()

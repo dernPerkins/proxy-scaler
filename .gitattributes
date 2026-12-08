@@ -1,0 +1,10 @@
+# Files that build tools and packaging/set-version.py rewrite. They write LF on
+# every OS, so check them out as LF everywhere; with Windows' core.autocrlf they
+# came out CRLF and showed as modified after every build with no real change.
+desktop/*/Cargo.toml                text eol=lf
+desktop/*/Cargo.lock                text eol=lf
+desktop/*/tauri.conf.json           text eol=lf
+desktop/frontend/package.json       text eol=lf
+desktop/frontend/package-lock.json  text eol=lf
+pyproject.toml                      text eol=lf
+proxy_scaler/__init__.py            text eol=lf

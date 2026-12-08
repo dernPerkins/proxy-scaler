@@ -23,6 +23,14 @@ export interface PatchNotesEntry {
 
 export const PATCH_NOTES: PatchNotesEntry[] = [
   {
+    version: "0.6.1",
+    date: "December 2026",
+    notes: [
+      "Debug Mode - App Settings (the gear) can now write a log file to help track down problems. Pick a Log Level (Only Errors, or Everything for the full detail), restart the app, and Open Log Folder shows you the file to send.",
+      "Fixed: on some Windows PCs the local server could crash a few seconds after launch, which left Update Card Database stuck at Import in Progress. The graphics card check now runs on its own, so a driver problem there can no longer take the server down with it.",
+    ],
+  },
+  {
     version: "0.6.0",
     date: "November 2026",
     notes: [

@@ -5,10 +5,19 @@
 // settings, danger zone) stays in the Decklist sidebar, so switching
 // servers updates it where the user expects.
 import { useEffect, useState } from "react";
+import {
+  type DebugLogLevel,
+  getDebugLogLevel,
+  getDebugMode,
+  openLogFolder,
+  setDebugLogLevel,
+  setDebugMode,
+} from "../debugLog";
 import { useImageCacheSetting } from "../imageOrigin";
 import { isTauri } from "../tauri";
 import { getUpdateCheckEnabled, setUpdateCheckEnabled } from "../update";
 import ModalOverlay from "./ModalOverlay";
+import SelectMenu from "./SelectMenu";
 
 // The off switch for the boot-time update check (UpdatePrompt.tsx reads
 // the same setting before calling check_for_update). Tauri-only: in a
@@ -65,6 +74,88 @@ function ImageCacheToggle() {
   );
 }
 
+// Debug Mode: writes a log file for troubleshooting (see debug_log.rs and
+// debugLog.ts). Off by default. Log Level picks how much goes in it: Only
+// Errors (the default, what users are asked for first) or Everything.
+// Rust applies a change at once to its own and the frontend's lines; the
+// local server's level is decided when the server starts, hence "restart
+// the app" in the hint.
+function DebugModeToggle() {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [level, setLevel] = useState<DebugLogLevel>("errors");
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    getDebugMode()
+      .then(setEnabled)
+      .catch(() => setEnabled(false));
+    getDebugLogLevel()
+      .then(setLevel)
+      .catch(() => {});
+  }, []);
+  if (!isTauri()) return null;
+  return (
+    <div className="field">
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={enabled ?? false}
+          disabled={enabled == null}
+          onChange={(e) => {
+            const next = e.target.checked;
+            setEnabled(next);
+            setError(null);
+            setDebugMode(next).catch((err: unknown) => {
+              setEnabled(!next);
+              setError(String(err));
+            });
+          }}
+        />
+        Debug Mode
+      </label>
+      {enabled && (
+        <div className="field">
+          <span>Log Level</span>
+          <SelectMenu
+            ariaLabel="Log Level"
+            options={[
+              { value: "errors", label: "Only Errors" },
+              { value: "everything", label: "Everything" },
+            ]}
+            value={level}
+            onChange={(value) => {
+              const next = value as DebugLogLevel;
+              const previous = level;
+              setLevel(next);
+              setError(null);
+              setDebugLogLevel(next).catch((err: unknown) => {
+                setLevel(previous);
+                setError(String(err));
+              });
+            }}
+          />
+        </div>
+      )}
+      <p className="hint">
+        Writes a log file to help track down problems. Turn on, choose a log level, restart the
+        app, reproduce the problem, then send the newest file from the log folder. Use Everything
+        only if asked.
+      </p>
+      <div>
+        <button
+          className="btn-sm"
+          onClick={() => {
+            setError(null);
+            openLogFolder().catch((err: unknown) => setError(String(err)));
+          }}
+        >
+          Open Log Folder
+        </button>
+      </div>
+      {error && <p className="error-text">{error}</p>}
+    </div>
+  );
+}
+
 export default function AppSettingsModal({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -91,6 +182,7 @@ export default function AppSettingsModal({ onClose }: { onClose: () => void }) {
         <div className="modal-body app-settings-body">
           <UpdateCheckToggle />
           <ImageCacheToggle />
+          <DebugModeToggle />
         </div>
       </div>
     </ModalOverlay>

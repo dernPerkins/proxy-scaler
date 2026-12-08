@@ -18,6 +18,7 @@ MPC Fill itself is never contacted (see art_sources.py).
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 import time
@@ -25,8 +26,11 @@ from pathlib import Path
 
 import requests
 
+from . import debuglog
 from .art_sources import CACHE_DIRNAME, USER_AGENT
 from .upscale import atomic_write_bytes
+
+log = logging.getLogger(__name__)
 
 LH3_BASE = "https://lh3.googleusercontent.com/d"
 DRIVE_DOWNLOAD_URL = "https://drive.usercontent.google.com/download"
@@ -110,11 +114,14 @@ def thumbnail(drive_id: str, size: str, *, cache_dir: Path) -> bytes:
         pass
     url = f"{LH3_BASE}/{drive_id}={THUMB_SIZES[size]}-rj"
     with _thumb_slots:
+        started = time.monotonic()
         try:
             resp = _shared_session().get(url, timeout=_TIMEOUT_S)
         except requests.RequestException as exc:
+            debuglog.http_failure(log, "GET", url, None, started, exc)
             raise DriveImageError(f"Couldn't reach Google for the preview ({exc}).") from exc
     if not resp.ok or image_format(resp.content) is None:
+        debuglog.http_failure(log, "GET", url, resp.status_code, started, "not an image")
         raise DriveImageError(f"Google wouldn't serve a preview (HTTP {resp.status_code}).")
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_bytes(path, resp.content)
@@ -125,8 +132,13 @@ def _fetch_original(url: str) -> bytes:
     """Stream `url` into memory, refusing anything over the cap or that
     isn't an image. Raises DriveImageError with the reason."""
     sess = _shared_session()
+    started = time.monotonic()
+    status: int | None = None
     try:
         with sess.get(url, timeout=_TIMEOUT_S, stream=True) as resp:
+            status = resp.status_code
+            if not resp.ok:
+                debuglog.http_failure(log, "GET", url, status, started, None)
             if resp.status_code in (403, 429):
                 raise DriveImageError(
                     "Google Drive is refusing downloads of this file right now "
@@ -146,9 +158,11 @@ def _fetch_original(url: str) -> bytes:
                     )
                 chunks.append(chunk)
     except requests.RequestException as exc:
+        debuglog.http_failure(log, "GET", url, status, started, exc)
         raise DriveImageError(f"Couldn't reach Google Drive ({exc.__class__.__name__}).") from exc
     data = b"".join(chunks)
     if image_format(data) is None:
+        debuglog.http_failure(log, "GET", url, status, started, "not an image")
         # Quota-exceeded and removed-file responses can be HTML pages
         # with a 200 status.
         raise DriveImageError(

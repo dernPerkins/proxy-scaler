@@ -14,7 +14,6 @@ import base64
 import io
 import os
 import time
-from contextlib import ExitStack
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
@@ -272,19 +271,27 @@ def test_list_models_matches_upscale_model_enum(client: TestClient) -> None:
 def test_list_models_carries_backend_group_and_vram_presets(client: TestClient) -> None:
     """The dropdown groups on the server's word: torch models under
     "Models" with no presets, Vulkan (ncnn) models under "Vulkan Models"
-    with the VRAM tiers and the medium default."""
-    from proxy_scaler.upscale import NCNN_DEFAULT_PRESET, NCNN_MODELS, NCNN_TILE_PRESETS
+    ("GPU-Universal Models" on Windows) with the VRAM tiers and the medium
+    default."""
+    from proxy_scaler.upscale import (
+        NCNN_DEFAULT_PRESET,
+        NCNN_MODELS,
+        NCNN_TILE_PRESETS,
+        Backend,
+        model_group,
+    )
 
+    gpu_group = model_group(Backend.NCNN)
     models = {m["value"]: m for m in client.get("/api/models").json()}
     ncnn_ids = {m.value for m in NCNN_MODELS}
     for value, m in models.items():
         if value in ncnn_ids:
-            assert m["backend"] == "ncnn" and m["group"] == "Vulkan Models"
+            assert m["backend"] == "ncnn" and m["group"] == gpu_group
             assert [p["key"] for p in m["tile_presets"]] == [p.key for p in NCNN_TILE_PRESETS]
             assert [p["tile"] for p in m["tile_presets"]] == [p.tile for p in NCNN_TILE_PRESETS]
             assert m["default_tile_preset"] == NCNN_DEFAULT_PRESET
         elif m["backend"] == "onnx":
-            assert m["group"] in ("Vulkan Models", "GPU-Universal Models")
+            assert m["group"] == gpu_group
             assert [p["key"] for p in m["tile_presets"]] == ["low", "medium", "high"]
             assert m["default_tile_preset"] == "medium"
         else:
@@ -295,70 +302,32 @@ def test_list_models_carries_backend_group_and_vram_presets(client: TestClient) 
     assert "realesrgan_anime_fast_vk" in ncnn_ids
     # Torch ids come first so the "Models" group leads the dropdown.
     order = [m["group"] for m in client.get("/api/models").json()]
-    assert order.index("Vulkan Models") > order.index("Models")
+    assert order.index(gpu_group) > order.index("Models")
 
 
-def test_device_reports_gpu_when_cuda_available(client: TestClient) -> None:
-    # Patched at torch's own module, not proxy_scaler.upscale.torch...:
-    # resolve_device() imports torch locally inside its function body
-    # (see upscale.py's module docstring on why), so the name only
-    # exists at torch's real defining module by the time this runs — see
-    # tests/test_oom.py for the same gotcha with torchvision's to_tensor.
-    with patch("torch.cuda.is_available", return_value=True):
+def test_device_returns_the_probe_result(client: TestClient) -> None:
+    """The probe itself runs in a child process (tests/test_device_probe.py
+    covers what it reports); the endpoint just hands its answer back."""
+    probed = {"kind": "gpu", "backend": "cuda", "vulkan": True, "webgpu": False}
+    with patch("proxy_scaler.device_probe.probe_device", return_value=probed):
         resp = client.get("/api/device")
     assert resp.status_code == 200
-    # `kind` stays exactly "gpu" for every GPU backend — its values are
-    # persisted into on-disk cache sidecars, so they can't be widened.
-    # `backend` is the additive field the client uses to tell them apart.
-    body = resp.json()
-    assert {"kind": body["kind"], "backend": body["backend"]} == {"kind": "gpu", "backend": "cuda"}
-    assert isinstance(body["vulkan"], bool)  # separate axis, see test_device_reports_vulkan
+    assert resp.json() == probed
 
 
-def test_device_reports_mps_backend_on_apple_silicon(client: TestClient) -> None:
-    """Apple Silicon must be distinguishable from CUDA in the response:
-    both are `kind: "gpu"`, but the client picks a much lighter default
-    model for MPS (see ProjectContext.tsx::recommendedDefaultModel)."""
-    with (
-        patch("torch.cuda.is_available", return_value=False),
-        patch("torch.backends.mps.is_available", return_value=True),
+def test_device_answers_503_when_the_probe_crashes(client: TestClient) -> None:
+    """A GPU driver crash in the probe child must not take the server down:
+    the endpoint fails, and the client keeps its default-model guess."""
+    from proxy_scaler.device_probe import DeviceProbeFailed
+
+    with patch(
+        "proxy_scaler.device_probe.probe_device",
+        side_effect=DeviceProbeFailed("GPU probe exited (code 0xC0000005) without a result"),
     ):
         resp = client.get("/api/device")
-    assert resp.status_code == 200
-    body = resp.json()
-    assert {"kind": body["kind"], "backend": body["backend"]} == {"kind": "gpu", "backend": "mps"}
-    assert isinstance(body["vulkan"], bool)  # separate axis, see test_device_reports_vulkan
-
-
-def test_device_reports_cpu_when_no_gpu_available(client: TestClient) -> None:
-    # All three of resolve_device()'s GPU paths have to be closed off, not
-    # just CUDA and MPS: torch_directml is an optional dependency present
-    # only in a GPU_VARIANT=directml build, and it reports *any* DirectX12
-    # adapter — including an Nvidia one. So on a Windows box with that
-    # variant installed, patching only the first two left the third
-    # answering truthfully and this test failed for an entirely correct
-    # reason. Patched conditionally because the import genuinely doesn't
-    # exist in a default or ROCm build, which is exactly why
-    # resolve_device() guards it with try/except ImportError.
-    directml = ExitStack()
-    with directml:
-        try:
-            import torch_directml  # noqa: F401
-        except ImportError:
-            pass
-        else:
-            directml.enter_context(
-                patch("torch_directml.is_available", return_value=False)
-            )
-        with (
-            patch("torch.cuda.is_available", return_value=False),
-            patch("torch.backends.mps.is_available", return_value=False),
-        ):
-            resp = client.get("/api/device")
-    assert resp.status_code == 200
-    body = resp.json()
-    assert {"kind": body["kind"], "backend": body["backend"]} == {"kind": "cpu", "backend": "cpu"}
-    assert isinstance(body["vulkan"], bool)  # separate axis, see test_device_reports_vulkan
+    assert resp.status_code == 503
+    assert "0xC0000005" in resp.json()["detail"]
+    assert client.get("/api/health").status_code == 200
 
 
 def test_get_paths_resolves_against_server_cwd(
@@ -2462,19 +2431,6 @@ def test_gallery_list_reports_device(client: TestClient, tmp_path: Path) -> None
     assert item["device"] in ("gpu", "cpu", "unknown")
 
 
-def test_device_reports_vulkan(client: TestClient) -> None:
-    """`vulkan` is its own axis: it says whether the Vulkan Models have a
-    real GPU, independent of what torch found."""
-    with (
-        patch("torch.cuda.is_available", return_value=False),
-        patch("proxy_scaler.api.routers.misc.vulkan_available", return_value=True),
-    ):
-        body = client.get("/api/device").json()
-    assert body["kind"] == "cpu" and body["vulkan"] is True
-    with patch("proxy_scaler.api.routers.misc.vulkan_available", return_value=False):
-        assert client.get("/api/device").json()["vulkan"] is False
-
-
 def test_models_hidden_when_their_runtime_is_missing(client: TestClient) -> None:
     """A macOS build has no ONNX Runtime: its two models must not be offered."""
     with patch("proxy_scaler.api.routers.misc.model_available", lambda m: m.backend.value != "onnx"):
@@ -2482,13 +2438,6 @@ def test_models_hidden_when_their_runtime_is_missing(client: TestClient) -> None
     assert "ultrasharp_v2_ort" not in values and "ultrasharp_v2" in values
     for m in client.get("/api/models").json():
         assert m["short_label"]
-
-
-def test_device_reports_webgpu(client: TestClient) -> None:
-    with patch("proxy_scaler.api.routers.misc.backend_available", return_value=True):
-        assert client.get("/api/device").json()["webgpu"] is True
-    with patch("proxy_scaler.api.routers.misc.backend_available", return_value=False):
-        assert client.get("/api/device").json()["webgpu"] is False
 
 
 # --- Image origin on the Generate path ---------------------------------------
@@ -3037,7 +2986,8 @@ def test_a_preview_registers_the_original_without_joining_any_project(
 
     row = db.find_generated_image("bolt-lea", None, ORIGINAL_MODEL, ORIGINAL_DPI, db_path=db_path)
     assert row is not None
-    assert row["out_path"].endswith("imgcache/originals/bolt-lea_single.png")
+    # Stored with the OS separator; compare in one spelling.
+    assert Path(row["out_path"]).as_posix().endswith("imgcache/originals/bolt-lea_single.png")
     assert client.get("/api/gallery", params={"project_tag": "tag-a"}).json() == []
 
 

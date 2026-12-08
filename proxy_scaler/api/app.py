@@ -4,10 +4,21 @@ management lives client-side now — see ARCHITECTURE.md."""
 
 from __future__ import annotations
 
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+import logging
 
-from proxy_scaler.api.routers import (
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
+
+from proxy_scaler import debuglog
+
+# Before the routers import their modules. Non-frozen runs reach this as
+# `python -m uvicorn proxy_scaler.api:app`, with no other setup point; a
+# frozen api role already called setup("api") in supervisor.frozen_main,
+# and setup is idempotent.
+debuglog.setup("api")
+
+from proxy_scaler.api.routers import (  # noqa: E402 — after logging setup
     backs,
     cards,
     customs,
@@ -23,7 +34,24 @@ from proxy_scaler.api.routers import (
     sets,
 )
 
+log = logging.getLogger(__name__)
+
 app = FastAPI(title="proxy-scaler API")
+
+if debuglog.DEBUG:
+
+    @app.exception_handler(Exception)
+    async def _log_unhandled(request: Request, exc: Exception) -> PlainTextResponse:
+        """Debug Mode only: name the request that blew up. uvicorn already
+        prints the traceback, but not which endpoint it came from, and a
+        polling client makes the two hard to pair up in a busy log. The
+        response is Starlette's own default 500, and Starlette still
+        re-raises afterwards, so nothing else about the failure changes."""
+        log.error(
+            "unhandled error in %s %s", request.method, request.url.path, exc_info=exc
+        )
+        return PlainTextResponse("Internal Server Error", status_code=500)
+
 
 # The Tauri webview (tauri://localhost in a packaged build,
 # http://localhost:<vite-port> in `cargo tauri dev`) and, in Remote mode,

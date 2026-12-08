@@ -1,5 +1,7 @@
 """Tests for model registry helpers."""
 
+import sys
+
 import pytest
 
 from proxy_scaler.upscale import (
@@ -13,6 +15,7 @@ from proxy_scaler.upscale import (
     Backend,
     UpscaleModel,
     default_tile_preset,
+    model_group,
     effective_tile_size,
     parse_model,
     tile_presets_for,
@@ -67,7 +70,12 @@ def test_every_model_has_a_backend_and_group():
         assert model.group
     assert UpscaleModel.ULTRASHARP_V2.backend is Backend.TORCH
     assert UpscaleModel.REALESRGAN_ANIME_FAST_VK.backend is Backend.NCNN
-    assert UpscaleModel.REALESRGAN_ANIME_FAST_VK.group == "Vulkan Models"
+    # Platform-dependent by design: "GPU-Universal Models" on Windows,
+    # where the group also holds the (non-Vulkan) ONNX models.
+    assert UpscaleModel.REALESRGAN_ANIME_FAST_VK.group == model_group(Backend.NCNN)
+    assert model_group(Backend.NCNN) == (
+        "GPU-Universal Models" if sys.platform == "win32" else "Vulkan Models"
+    )
     assert UpscaleModel.ULTRASHARP_V2.group == "Models"
     assert NCNN_MODELS == {m for m in UpscaleModel if m.backend is Backend.NCNN}
     assert UpscaleModel.REALESRGAN_ANIME_FAST_VK in NCNN_MODELS

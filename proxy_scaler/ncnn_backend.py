@@ -35,8 +35,11 @@ What the Python binding can't do, and how that's handled:
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import ctypes
+import gc
+import logging
 import os
 import sys
 from dataclasses import dataclass
@@ -152,6 +155,64 @@ def _ncnn():
     return ncnn
 
 
+log = logging.getLogger(__name__)
+
+
+# --- Vulkan instance lifetime ----------------------------------------------
+#
+# ncnn creates one process-wide Vulkan instance on first use
+# (get_gpu_count) and only destroys it when asked to. Left alive, it is torn
+# down by C++ static destructors while the OS unloads DLLs at process exit,
+# and on the Nvidia driver of an RTX 5080 laptop that ends in a fail-fast:
+# every process that had touched Vulkan exited 0xC0000409 instead of its own
+# exit code. That cost two real things: the GET /api/device probe child's
+# valid result was discarded (it answered 503 on every launch), and a worker
+# that had run a Vulkan model turned its recycle exit (75) into a "crash",
+# which takes the whole server down. os._exit() does not avoid it — the
+# crash is in DLL unload, not in Python's finalization — but
+# destroy_gpu_instance() before exit does. So the first use registers
+# release_vulkan() with atexit, which covers every role (probe, worker, a
+# test run) on any normal exit, including SystemExit. A forced kill
+# (taskkill /F, SIGKILL) skips DLL unload entirely and never reaches it.
+_gpu_instance_live = False
+_atexit_registered = False
+
+
+def _note_gpu_instance() -> None:
+    """Record that this process is about to create (or use) ncnn's Vulkan
+    instance, so it is released before exit."""
+    global _gpu_instance_live, _atexit_registered
+    _gpu_instance_live = True
+    if not _atexit_registered:
+        atexit.register(release_vulkan)
+        _atexit_registered = True
+
+
+def release_vulkan() -> None:
+    """Destroy ncnn's Vulkan instance, after every net built on it. A
+    no-op in a process that never touched Vulkan, and safe to call more
+    than once; a later Vulkan call creates a fresh instance."""
+    global _gpu_instance_live, _SELECTED_DEVICE
+    if not _gpu_instance_live:
+        return
+    _gpu_instance_live = False
+    # Nets own allocations on the instance's devices: destroying the
+    # instance under a live net is a use-after-free of its own.
+    _NET_CACHE.clear()
+    gc.collect()
+    try:
+        _ncnn().destroy_gpu_instance()
+    except Exception:  # noqa: BLE001 — say so, loudly, rather than crash here
+        log.warning(
+            "could not release the Vulkan instance; this process may crash on exit",
+            exc_info=True,
+        )
+        return
+    # The device was chosen on the old instance; choose again on a new one.
+    _SELECTED_DEVICE = (False, None)
+    log.debug("released the Vulkan instance")
+
+
 @dataclass(frozen=True)
 class VulkanDevice:
     index: int
@@ -164,6 +225,7 @@ def list_vulkan_devices() -> list[VulkanDevice]:
     raises: an absent loader / driver is an empty list."""
     try:
         ncnn = _ncnn()
+        _note_gpu_instance()
         count = int(ncnn.get_gpu_count())
         out = []
         for i in range(count):
@@ -285,6 +347,7 @@ class _NcnnNet:
         # these models; keep every path on plain fp32 storage there.
         opt.use_bf16_storage = False
         if gpu is not None:
+            _note_gpu_instance()
             net.set_vulkan_device(gpu)
         if net.load_param(str(param)) != 0:
             raise RuntimeError(f"ncnn could not parse {param.name}")

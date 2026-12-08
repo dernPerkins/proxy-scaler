@@ -25,6 +25,7 @@ import {
   registerCustomCards,
   declaredBleedByImageId,
 } from "./syncCustoms";
+import { describeError, logToApp } from "./debugLog";
 import { invokeStartLocalServer, invokeStopLocalServer, isTauri } from "./tauri";
 import { runCustomUploads, UploadCanceled } from "./uploadProgress";
 
@@ -268,14 +269,24 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     }
 
     let cancelled = false;
+    // Debug Mode logs only the changes, not every ping.
+    let lastHealthy = true;
+    function noteHealth(ok: boolean, detail: string) {
+      if (ok !== lastHealthy) {
+        logToApp(ok ? "info" : "warn", `Remote server health check ${ok ? "recovered" : detail}`);
+      }
+      lastHealthy = ok;
+    }
 
     async function ping() {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), HEALTH_PING_TIMEOUT_MS);
       try {
         const resp = await fetch(`${getApiBaseUrl()}/api/health`, { signal: controller.signal });
+        noteHealth(resp.ok, `answered ${resp.status}`);
         if (!cancelled) setRemoteHealthy(resp.ok);
-      } catch {
+      } catch (err) {
+        noteHealth(false, `failed: ${describeError(err)}`);
         if (!cancelled) setRemoteHealthy(false);
       } finally {
         clearTimeout(timer);
@@ -303,6 +314,12 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     // connection it no longer describes.
     clearProbedDevice();
     clearServerVersion();
+    logToApp(
+      "info",
+      target.mode === "remote"
+        ? `Connecting to remote server ${target.host}:${target.port}`
+        : "Connecting to the local server",
+    );
 
     if (target.mode === "remote") {
       setApiBaseUrl(`http://${target.host}:${target.port}`);

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import logging
 import re
 import shutil
 import sys
@@ -14,6 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PIL import Image
+
+log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from .db import TaskRow
@@ -713,6 +716,15 @@ def _upscalers_for_targets(
         Backend.NCNN: NcnnUpscaler,
         Backend.ONNX: OnnxUpscaler,
     }[model_id.backend]
+    log.debug(
+        "upscalers for %s: backend=%s scales=%s tile=%s (setting %s) dpi=%s",
+        model_id.value,
+        model_id.backend.value,
+        sorted(needed),
+        tile,
+        tile_size,
+        dpi_targets,
+    )
     return {
         scale: factory(
             model=model_id,
