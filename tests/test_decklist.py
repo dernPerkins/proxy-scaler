@@ -55,6 +55,38 @@ def test_parse_collector_suffixes():
     )
 
 
+def test_parse_drops_foil_marker_keeps_star_collector():
+    # Moxfield ("(40K)") and Archidekt ("(40k)") export a foil the same way:
+    # a trailing *F*. The ★ is part of Scryfall's collector number for the
+    # surge foil printing, so it stays.
+    for line in (
+        "1 Arcane Signet (40K) 229★ *F*",
+        "1 Arcane Signet (40k) 229★ *F*",
+    ):
+        e = parse_line(line)
+        assert e is not None
+        assert e.name == "Arcane Signet"
+        assert e.set_code == "40k"
+        assert e.collector_number == "229★"
+        assert e.has_exact_printing
+        assert e.raw_line == line
+
+    plain = parse_line("1 Inquisitor Greyfax (40K) 3 *F*")
+    assert (plain.name, plain.set_code, plain.collector_number) == (
+        "Inquisitor Greyfax", "40k", "3",
+    )
+    island = parse_line("5 Island (40K) 307★ *F*")
+    assert (island.quantity, island.collector_number) == (5, "307★")
+
+
+def test_parse_drops_etched_and_bare_name_markers():
+    assert parse_line("1 Sol Ring (cmm) 410 *E*").collector_number == "410"
+    e = parse_line("1 Sol Ring *F*")
+    assert e.name == "Sol Ring"
+    assert e.collector_number is None
+    assert parse_line("4 Lightning Bolt 141 *F*").collector_number == "141"
+
+
 def test_parse_name_only():
     e = parse_line("4 Lightning Bolt")
     assert e is not None
