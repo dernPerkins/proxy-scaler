@@ -13,6 +13,7 @@ import { useConnection } from "../connection";
 import {
   BACK_PRINTING_MIN_SERVER_VERSION,
   serverSupportsBackPrinting,
+  serverSupportsCardGuideOffset,
   serverSupportsCutterMarks,
   serverSupportsGuideStyles,
   serverSupportsOriginals,
@@ -176,6 +177,9 @@ export default function PdfPage() {
   // Below this the server drops the styling fields and prints the default
   // guides, so they are left out of the request and their controls off.
   const guideStylesSupported = serverSupportsGuideStyles(serverVersion);
+  // Same for the Card Guide offset: an older server prints the guides on
+  // the trim line whatever is sent.
+  const guideOffsetSupported = serverSupportsCardGuideOffset(serverVersion);
   const cutter: Cutter = cutterSupported ? settings.cutter : "none";
   const cutterOn = cutter !== "none";
 
@@ -270,6 +274,7 @@ export default function PdfPage() {
       corner_radius: settings.corner_radius,
       custom_corner_radius_mm: settings.custom_corner_radius_mm,
     }),
+    ...(guideOffsetSupported && { card_guide_offset_mm: settings.card_guide_offset_mm }),
     back_printing: settings.back_printing,
     back_faces_as_reverse: settings.back_faces_as_reverse,
     reverse_fill: settings.reverse_fill,
@@ -862,6 +867,8 @@ export default function PdfPage() {
                 onChange={(key, value) => setSettings((s) => ({ ...s, [key]: value }))}
                 backPrinting={settings.back_printing}
                 stylesSupported={guideStylesSupported}
+                offsetSupported={guideOffsetSupported}
+                offsetPrintsMm={preview?.card_guide_offset_mm}
               />
 
               <h3 style={{ margin: "18px 0 14px" }}>Back printing</h3>

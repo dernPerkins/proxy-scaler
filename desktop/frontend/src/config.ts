@@ -283,6 +283,13 @@ export const MPC_FILL_MIN_SERVER_VERSION = "0.5.0";
 // never rewrite it.
 export const BACK_CARD_MIN_SERVER_VERSION = "0.6.0";
 
+// Card Guide offset: PdfLayoutIn.card_guide_offset_mm. Below this the
+// server silently drops the field and prints the guides on the trim line,
+// so the Guides section disables the Offset control and leaves it out of
+// the request. The release this ships in; packaging/set-version.py must
+// never rewrite it.
+export const CARD_GUIDE_OFFSET_MIN_SERVER_VERSION = "0.6.1";
+
 function parseVersion(version: string): number[] | null {
   const parts = version.trim().split(".");
   if (parts.length === 0 || parts.length > 4) return null;
@@ -339,6 +346,14 @@ export function serverSupportsOriginals(serverVersion: string | null): boolean {
 export function serverSupportsGuideStyles(serverVersion: string | null): boolean {
   if (serverVersion == null) return false;
   const comparison = compareVersions(serverVersion, GUIDE_STYLES_MIN_SERVER_VERSION);
+  return comparison == null || comparison >= 0;
+}
+
+/** Does the connected server understand card_guide_offset_mm? Same
+ *  null/unparseable semantics as serverSupportsBackPrinting. */
+export function serverSupportsCardGuideOffset(serverVersion: string | null): boolean {
+  if (serverVersion == null) return false;
+  const comparison = compareVersions(serverVersion, CARD_GUIDE_OFFSET_MIN_SERVER_VERSION);
   return comparison == null || comparison >= 0;
 }
 

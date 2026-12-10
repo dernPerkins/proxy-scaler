@@ -98,7 +98,8 @@ function clipEdgeSegment(
 // guide is nudged outward from its card by half its own (mm) stroke width,
 // so the ink's inner edge sits on the trim line instead of straddling it —
 // even indices in cardTrimEdges are leading (left/top) edges, odd are
-// trailing (right/bottom).
+// trailing (right/bottom). Card Guides then move card_guide_offset_mm
+// further out onto the bleed; Page Guides don't.
 //
 // Drawn as one SVG over the page: dashes and arcs come for free, and the
 // square line caps match the PDF's.
@@ -109,8 +110,8 @@ function CutMarks({ preview, scale }: { preview: PdfPagePreviewData; scale: numb
   const trimYs = cardTrimEdges(
     preview.rows, preview.cell_h_mm, preview.bleed_mm, preview.margin_y_mm, preview.bled_card_h_mm,
   );
-  const nudged = (edges: number[], halfMm: number) =>
-    edges.map((e, i) => (i % 2 === 0 ? e - halfMm : e + halfMm));
+  const nudged = (edges: number[], byMm: number) =>
+    edges.map((e, i) => (i % 2 === 0 ? e - byMm : e + byMm));
   // Real print widths (a fraction of a point) are effectively hairlines
   // even before scaling down to a ~360px on-screen panel — sub-pixel
   // widths get anti-aliased into near-invisibility by the browser, unlike
@@ -185,9 +186,12 @@ function CutMarks({ preview, scale }: { preview: PdfPagePreviewData; scale: numb
 
   if (!preview.hide_card_guides) {
     const widthMm = ptToMm(preview.guide_width_pt);
-    const halfMm = widthMm / 2;
-    const xs = nudged(trimXs, halfMm);
-    const ys = nudged(trimYs, halfMm);
+    // How far each guide's centreline sits out from the trim line: half the
+    // stroke puts the ink's inner edge on the line, and the offset (already
+    // limited by the server to fit the bleed) moves it that much further out.
+    const outwardMm = widthMm / 2 + (preview.card_guide_offset_mm ?? 0);
+    const xs = nudged(trimXs, outwardMm);
+    const ys = nudged(trimYs, outwardMm);
     const len = preview.guide_length_mm;
     // One path per dash fit: the length one dashed piece is fitted over
     // is a "+" arm, or a whole rounded mark from tip to tip — which
@@ -206,14 +210,15 @@ function CutMarks({ preview, scale }: { preview: PdfPagePreviewData; scale: numb
           const intoY = j % 2 === 0 ? 1 : -1;
           // Trim edge i is column i / 2's, edge j row j / 2's.
           const cardR = cellR(Math.floor(j / 2) * preview.cols + Math.floor(i / 2));
-          const r = cardR + halfMm;
+          const r = cardR + outwardMm;
           let group = groups.get(cardR);
           if (!group) {
             group = { d: "", pieceMm: 2 * len + (Math.PI / 2) * r };
             groups.set(cardR, group);
           }
           // The corner's own centre, R in from both trim edges; radius
-          // R + half so the stroke's inner edge is the card's curve.
+          // R + outward so the stroke's inner edge follows the card's
+          // curve, the offset out from it.
           const cx = x + intoX * r;
           const cy = y + intoY * r;
           // One subpath, so one dash pattern, tip to tip: the tail along

@@ -475,6 +475,13 @@ input[type="range"] {
   font-size: 12px;
   color: var(--text-faint);
 }
+/* A note under a row (Offset capped to fit the bleed), shown only when it
+   needs attention. Sits under the Card and Page columns. */
+.guides-note {
+  margin-top: -6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
 .guides-rule {
   grid-column: 1 / -1;
   border-top: 1px solid var(--border);

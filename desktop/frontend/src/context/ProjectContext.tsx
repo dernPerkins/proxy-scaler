@@ -147,6 +147,7 @@ export function getDefaultSettings(): ProjectSettings {
     card_guide_corners: "square",
     corner_radius: "modern",
     custom_corner_radius_mm: 2.5,
+    card_guide_offset_mm: 0,
   };
 }
 

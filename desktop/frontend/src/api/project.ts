@@ -148,6 +148,9 @@ export interface ProjectSettings {
   card_guide_corners: GuideCorners;
   corner_radius: CornerRadius;
   custom_corner_radius_mm: number;
+  // How far Card Guides sit out from the trim line, onto the bleed. The
+  // server limits it so the guide stays on the bleed.
+  card_guide_offset_mm: number;
 }
 
 export type CustomUpscaleMode = "off" | "target" | "native";

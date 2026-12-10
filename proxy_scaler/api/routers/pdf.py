@@ -254,6 +254,7 @@ def _layout_from_body(body: PdfLayoutIn, offset_x: float, offset_y: float) -> Pa
         card_guide_corners=GuideCorners(body.card_guide_corners.value),
         corner_radius=CornerRadius(body.corner_radius.value),
         custom_corner_radius_mm=body.custom_corner_radius_mm,
+        card_guide_offset_mm=body.card_guide_offset_mm,
     )
 
 
@@ -690,6 +691,7 @@ def preview_page(body: PdfLayoutIn) -> PdfPagePreviewOut:
         card_guide_corners=GuideCornersIn(layout.card_guide_corners.value),
         corner_radius=CornerRadiusIn(layout.corner_radius.value),
         custom_corner_radius_mm=layout.custom_corner_radius_mm,
+        card_guide_offset_mm=layout.card_guide_offset_mm,
         corner_radius_mm=cell_corner_radii((), layout)[0],
         # Identical for the front and back layouts — they differ only in
         # their position offsets — so one value serves whichever side is

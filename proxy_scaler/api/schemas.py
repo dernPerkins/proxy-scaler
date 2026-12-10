@@ -570,6 +570,10 @@ class PdfLayoutIn(BaseModel):
     # Every card's corner under "custom". Capped at half the card's width,
     # past which there is no corner left to round.
     custom_corner_radius_mm: float = Field(default=2.5, ge=0, le=31.5)
+    # How far Card Guides sit out from the trim line, onto the bleed.
+    # Silently limited so the stroke stays on the bleed
+    # (pdf_layout.resolve_page_layout).
+    card_guide_offset_mm: float = Field(default=0.0, ge=0)
 
     # --- Electronic cutter -----------------------------------------------
     #
@@ -745,6 +749,9 @@ class PdfPagePreviewOut(BaseModel):
     card_guide_corners: GuideCornersIn = GuideCornersIn.SQUARE
     corner_radius: CornerRadiusIn = CornerRadiusIn.MODERN
     custom_corner_radius_mm: float = 2.5
+    # Already limited to fit the bleed, so the preview draws the offset the
+    # PDF will use.
+    card_guide_offset_mm: float = 0.0
     # The rounded Card Guides' radius for a cell with no slot below (an
     # empty position); a slot's own corner_radius_mm overrides it. Decided
     # here so the client never needs set codes or the Alpha radius. None
