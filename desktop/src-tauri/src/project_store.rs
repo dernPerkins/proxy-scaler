@@ -526,6 +526,7 @@ fn parse_line(
     set_collector_re: &regex::Regex,
     name_collector_re: &regex::Regex,
     qty_re: &regex::Regex,
+    finish_marker_re: &regex::Regex,
 ) -> Option<DeckEntry> {
     let stripped = line.trim();
     if stripped.is_empty() || stripped.starts_with('#') || stripped.starts_with("//") {
@@ -542,6 +543,7 @@ fn parse_line(
         ),
         None => (1, stripped.to_string()),
     };
+    let rest = finish_marker_re.replace(&rest, "").into_owned();
 
     if let Some(caps) = set_collector_re.captures(&rest) {
         return Some(DeckEntry {
@@ -591,9 +593,18 @@ pub fn parse_decklist_text(text: &str) -> Vec<DeckEntry> {
     // Optional x after the count covers the "4x Lightning Bolt" style many
     // deck-site exports use — mirrors decklist.py's _QTY_RE.
     let qty_re = regex::Regex::new(r"^(?P<qty>\d+)[xX]?\s+(?P<rest>.+)$").expect("static regex");
+    // Trailing finish markers Moxfield and Archidekt append: "*F*" (foil),
+    // "*E*" (etched). Dropped, since a proxy prints the same art. The "★"
+    // in "251★ *F*" is different: it's part of Scryfall's collector number
+    // for the surge foil printing and stays — mirrors decklist.py's
+    // _FINISH_MARKER_RE.
+    let finish_marker_re =
+        regex::Regex::new(r"(?:\s+\*[A-Za-z]\*)+\s*$").expect("static regex");
 
     text.lines()
-        .filter_map(|line| parse_line(line, &set_collector_re, &name_collector_re, &qty_re))
+        .filter_map(|line| {
+            parse_line(line, &set_collector_re, &name_collector_re, &qty_re, &finish_marker_re)
+        })
         .collect()
 }
 
@@ -4105,6 +4116,29 @@ mod tests {
         // A bare number alone is a name, not an empty name + hint.
         assert_eq!(entries[3].name, "234");
         assert_eq!(entries[3].collector_number, None);
+    }
+
+    #[test]
+    fn parse_decklist_drops_foil_markers_and_keeps_star_collectors() {
+        // Moxfield writes "(40K)", Archidekt "(40k)"; both mark a foil with
+        // a trailing *F*. The ★ belongs to the surge foil's collector number.
+        let entries = parse_decklist_text(
+            "1 Arcane Signet (40K) 229★ *F*\n\
+             5 Island (40k) 307★ *F*\n\
+             1 Inquisitor Greyfax (40K) 3 *F*\n\
+             1 Sol Ring (cmm) 410 *E*\n\
+             1 Sol Ring *F*",
+        );
+        assert_eq!(entries.len(), 5);
+        assert_eq!(entries[0].name, "Arcane Signet");
+        assert_eq!(entries[0].set_code.as_deref(), Some("40k"));
+        assert_eq!(entries[0].collector_number.as_deref(), Some("229★"));
+        assert_eq!(entries[0].raw_line, "1 Arcane Signet (40K) 229★ *F*");
+        assert_eq!((entries[1].quantity, entries[1].collector_number.as_deref()), (5, Some("307★")));
+        assert_eq!(entries[2].collector_number.as_deref(), Some("3"));
+        assert_eq!(entries[3].collector_number.as_deref(), Some("410"));
+        assert_eq!(entries[4].name, "Sol Ring");
+        assert_eq!(entries[4].collector_number, None);
     }
 
     #[test]

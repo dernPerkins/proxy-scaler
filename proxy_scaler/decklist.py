@@ -23,6 +23,13 @@ _SET_COLLECTOR_RE = re.compile(
 # Arrows" has commas, so its last token doesn't match) — and resolution
 # retries with the number folded back into the name anyway.
 _NAME_COLLECTOR_RE = re.compile(r"^(?P<name>.+?)\s+(?P<collector>\d{1,4}[A-Za-z]?)\s*$")
+# Trailing finish markers Moxfield and Archidekt append to a line: "*F*"
+# (foil), "*E*" (etched). A proxy prints the same art either way, so the
+# marker is dropped. Not to be confused with the "★" some printings carry
+# in their collector number ("Sol Ring (40k) 251★ *F*"): Scryfall lists
+# 251★ (the surge foil) as its own printing beside plain 251, so the star
+# stays part of the collector number and resolves that exact printing.
+_FINISH_MARKER_RE = re.compile(r"(?:\s+\*[A-Za-z]\*)+\s*$")
 # Optional x after the count covers the "4x Lightning Bolt" style many
 # deck-site exports use.
 _QTY_RE = re.compile(r"^(?P<qty>\d+)[xX]?\s+(?P<rest>.+)$")
@@ -152,6 +159,7 @@ def parse_line(line: str) -> DeckEntry | None:
         # Allow bare name / name+set lines without quantity (treat as 1)
         quantity = 1
         rest = stripped
+    rest = _FINISH_MARKER_RE.sub("", rest)
 
     set_match = _SET_COLLECTOR_RE.match(rest)
     if set_match:
