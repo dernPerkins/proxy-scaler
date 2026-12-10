@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { PdfPagePreview as PdfPagePreviewData, RectMm } from "../api/types";
+import { ptToMm } from "../units";
 
 const PANEL_WIDTH_PX = 360;
 // A landscape page at the portrait width is a short, squat strip — the
@@ -11,7 +12,6 @@ const LANDSCAPE_PANEL_WIDTH_PX = 540;
 function panelWidthPx(preview: PdfPagePreviewData): number {
   return preview.page_w_mm > preview.page_h_mm ? LANDSCAPE_PANEL_WIDTH_PX : PANEL_WIDTH_PX;
 }
-const MM_PER_IN = 25.4;
 
 // The guides' look before it was configurable — pdf_layout.py's
 // _OUTER_LINE_COLOR / _MARK_COLOR, and what a server older than guide
@@ -119,7 +119,6 @@ function CutMarks({ preview, scale }: { preview: PdfPagePreviewData; scale: numb
   // outward nudge still uses the true mm width); the actual PDF output is
   // unaffected, this only touches the on-screen approximation.
   const strokePx = (widthMm: number) => Math.max(1, widthMm * scale);
-  const ptToMm = (pt: number) => (pt / 72) * MM_PER_IN;
 
   const paths: ReactNode[] = [];
 

@@ -6,6 +6,7 @@ from proxy_scaler.pdf_layout import (
     CARD_CORNER_RADIUS_MM,
     CutterMarkStyle,
     CutterOrientation,
+    GuideStyle,
     RegistrationMarks,
     resolve_page_layout,
 )
@@ -111,7 +112,8 @@ def test_cut_file_rounds_each_cell_to_its_own_radius() -> None:
     cuts = _rects(build_cut_file_svg(_a4(), None, radii), "cut-lines")
     assert [round(c["rx"], 3) for c in cuts] == [round(r, 3) for r in radii]
     # No radii given: the layout's own base corner, Alpha's under All Cards.
-    every = _rects(build_cut_file_svg(_a4(corner_radius=CornerRadius.ALL_CARDS), None), "cut-lines")
+    every_card = _a4(guides=GuideStyle(corner_radius=CornerRadius.ALL_CARDS))
+    every = _rects(build_cut_file_svg(every_card, None), "cut-lines")
     assert all(abs(c["rx"] - ALPHA_CORNER_RADIUS_MM) < 1e-6 for c in every)
-    own = _a4(corner_radius=CornerRadius.CUSTOM, custom_corner_radius_mm=3.2)
+    own = _a4(guides=GuideStyle(corner_radius=CornerRadius.CUSTOM, custom_corner_radius_mm=3.2))
     assert all(abs(c["rx"] - 3.2) < 1e-6 for c in _rects(build_cut_file_svg(own, None), "cut-lines"))

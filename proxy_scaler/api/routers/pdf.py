@@ -46,6 +46,7 @@ from proxy_scaler.pdf_layout import (
     FlipEdge,
     GuideCorners,
     GuideLine,
+    GuideStyle,
     GuideVisibility,
     PageLayout,
     PageOrder,
@@ -247,14 +248,16 @@ def _layout_from_body(body: PdfLayoutIn, offset_x: float, offset_y: float) -> Pa
         guide_width_pt=body.guide_width_pt,
         guide_length_mm=body.guide_length_mm,
         page_guide_width_pt=body.page_guide_width_pt,
-        card_guide_color=hex_to_rgb(body.card_guide_color),
-        page_guide_color=hex_to_rgb(body.page_guide_color),
-        card_guide_line=GuideLine(body.card_guide_line.value),
-        page_guide_line=GuideLine(body.page_guide_line.value),
-        card_guide_corners=GuideCorners(body.card_guide_corners.value),
-        corner_radius=CornerRadius(body.corner_radius.value),
-        custom_corner_radius_mm=body.custom_corner_radius_mm,
-        card_guide_offset_mm=body.card_guide_offset_mm,
+        guides=GuideStyle(
+            card_guide_color=hex_to_rgb(body.card_guide_color),
+            page_guide_color=hex_to_rgb(body.page_guide_color),
+            card_guide_line=GuideLine(body.card_guide_line.value),
+            page_guide_line=GuideLine(body.page_guide_line.value),
+            card_guide_corners=GuideCorners(body.card_guide_corners.value),
+            corner_radius=CornerRadius(body.corner_radius.value),
+            custom_corner_radius_mm=body.custom_corner_radius_mm,
+            card_guide_offset_mm=body.card_guide_offset_mm,
+        ),
     )
 
 
@@ -684,14 +687,14 @@ def preview_page(body: PdfLayoutIn) -> PdfPagePreviewOut:
         guide_width_pt=layout.guide_width_pt,
         guide_length_mm=layout.guide_length_mm,
         page_guide_width_pt=layout.page_guide_width_pt,
-        card_guide_color=rgb_to_hex(layout.card_guide_color),
-        page_guide_color=rgb_to_hex(layout.page_guide_color),
-        card_guide_line=GuideLineIn(layout.card_guide_line.value),
-        page_guide_line=GuideLineIn(layout.page_guide_line.value),
-        card_guide_corners=GuideCornersIn(layout.card_guide_corners.value),
-        corner_radius=CornerRadiusIn(layout.corner_radius.value),
-        custom_corner_radius_mm=layout.custom_corner_radius_mm,
-        card_guide_offset_mm=layout.card_guide_offset_mm,
+        card_guide_color=rgb_to_hex(layout.guides.card_guide_color),
+        page_guide_color=rgb_to_hex(layout.guides.page_guide_color),
+        card_guide_line=GuideLineIn(layout.guides.card_guide_line.value),
+        page_guide_line=GuideLineIn(layout.guides.page_guide_line.value),
+        card_guide_corners=GuideCornersIn(layout.guides.card_guide_corners.value),
+        corner_radius=CornerRadiusIn(layout.guides.corner_radius.value),
+        custom_corner_radius_mm=layout.guides.custom_corner_radius_mm,
+        card_guide_offset_mm=layout.guides.card_guide_offset_mm,
         corner_radius_mm=cell_corner_radii((), layout)[0],
         # Identical for the front and back layouts — they differ only in
         # their position offsets — so one value serves whichever side is
@@ -754,7 +757,7 @@ def cut_file(body: PdfLayoutIn) -> Response:
     layout = _layout_from_body(body, body.offset_x_mm, body.offset_y_mm)
     registration = _registration(body)
     deck = _slugify(body.project_name or _default_pdf_basename())
-    alpha_deck = layout.corner_radius is CornerRadius.ALPHA_CARDS and any(
+    alpha_deck = layout.guides.corner_radius is CornerRadius.ALPHA_CARDS and any(
         (e.set_code or "").lower() == ALPHA_SET_CODE for e in body.entries
     )
     if not alpha_deck:

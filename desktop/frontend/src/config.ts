@@ -310,149 +310,112 @@ export function compareVersions(a: string, b: string): number | null {
 }
 
 /**
- * Is the connected server too old to be sent a back-printing render?
+ * Is the connected server at or above a feature's version floor (one of
+ * the *_MIN_SERVER_VERSION constants above)? Every serverSupports* below
+ * is this with its own floor.
  *
  * A null server version means the server predates `/api/version` entirely
- * (connection.tsx swallows that 404) — which puts it far below this floor,
+ * (connection.tsx swallows that 404) — which puts it far below any floor,
  * so it counts as too old rather than as unknown. An unparseable version
  * is treated as fine: refusing to print because a version string had an
  * unexpected shape would be worse than the drift it's guarding against.
  */
-export function serverSupportsBackPrinting(serverVersion: string | null): boolean {
+export function serverAtLeast(serverVersion: string | null, floor: string): boolean {
   if (serverVersion == null) return false;
-  const comparison = compareVersions(serverVersion, BACK_PRINTING_MIN_SERVER_VERSION);
+  const comparison = compareVersions(serverVersion, floor);
   return comparison == null || comparison >= 0;
 }
 
-/** Does the connected server have the /api/export endpoints? Same
- *  null/unparseable semantics as serverSupportsBackPrinting. */
+/** Is the connected server new enough to be sent a back-printing render? */
+export function serverSupportsBackPrinting(serverVersion: string | null): boolean {
+  return serverAtLeast(serverVersion, BACK_PRINTING_MIN_SERVER_VERSION);
+}
+
+/** Does the connected server have the /api/export endpoints? */
 export function serverSupportsZipExport(serverVersion: string | null): boolean {
-  if (serverVersion == null) return false;
-  const comparison = compareVersions(serverVersion, EXPORT_ZIP_MIN_SERVER_VERSION);
-  return comparison == null || comparison >= 0;
+  return serverAtLeast(serverVersion, EXPORT_ZIP_MIN_SERVER_VERSION);
 }
 
 /** Does the connected server understand use_originals (and the download
- *  routes)? Same null/unparseable semantics as
- *  serverSupportsBackPrinting. */
+ *  routes)? */
 export function serverSupportsOriginals(serverVersion: string | null): boolean {
-  if (serverVersion == null) return false;
-  const comparison = compareVersions(serverVersion, ORIGINALS_MIN_SERVER_VERSION);
-  return comparison == null || comparison >= 0;
+  return serverAtLeast(serverVersion, ORIGINALS_MIN_SERVER_VERSION);
 }
 
-/** Does the connected server understand the guide styling fields? Same
- *  null/unparseable semantics as serverSupportsBackPrinting. */
+/** Does the connected server understand the guide styling fields? */
 export function serverSupportsGuideStyles(serverVersion: string | null): boolean {
-  if (serverVersion == null) return false;
-  const comparison = compareVersions(serverVersion, GUIDE_STYLES_MIN_SERVER_VERSION);
-  return comparison == null || comparison >= 0;
+  return serverAtLeast(serverVersion, GUIDE_STYLES_MIN_SERVER_VERSION);
 }
 
-/** Does the connected server understand card_guide_offset_mm? Same
- *  null/unparseable semantics as serverSupportsBackPrinting. */
+/** Does the connected server understand card_guide_offset_mm? */
 export function serverSupportsCardGuideOffset(serverVersion: string | null): boolean {
-  if (serverVersion == null) return false;
-  const comparison = compareVersions(serverVersion, CARD_GUIDE_OFFSET_MIN_SERVER_VERSION);
-  return comparison == null || comparison >= 0;
+  return serverAtLeast(serverVersion, CARD_GUIDE_OFFSET_MIN_SERVER_VERSION);
 }
 
-/** Does the connected server have /api/cards/{id}/thumb and /original?
- *  Same null/unparseable semantics as serverSupportsBackPrinting. */
+/** Does the connected server have /api/cards/{id}/thumb and /original? */
 export function serverSupportsPrintingImages(serverVersion: string | null): boolean {
-  if (serverVersion == null) return false;
-  const comparison = compareVersions(serverVersion, PRINTING_IMAGES_MIN_SERVER_VERSION);
-  return comparison == null || comparison >= 0;
+  return serverAtLeast(serverVersion, PRINTING_IMAGES_MIN_SERVER_VERSION);
 }
 
-/** Does the connected server have /api/sets/{code}/icon and rarities?
- *  Same null/unparseable semantics as serverSupportsBackPrinting. */
+/** Does the connected server have /api/sets/{code}/icon and rarities? */
 export function serverSupportsSetIcons(serverVersion: string | null): boolean {
-  if (serverVersion == null) return false;
-  const comparison = compareVersions(serverVersion, SET_ICONS_MIN_SERVER_VERSION);
-  return comparison == null || comparison >= 0;
+  return serverAtLeast(serverVersion, SET_ICONS_MIN_SERVER_VERSION);
 }
 
 /** Does the connected server have /api/customs and hash-identified
- *  generation? Same null/unparseable semantics as
- *  serverSupportsBackPrinting.
+ *  generation?
  *
  *  Note this gates *generating and exporting* custom cards, not adding
  *  them: adding is purely local, and deliberately keeps working against
  *  an old server (or none at all). */
 export function serverSupportsCustomImages(serverVersion: string | null): boolean {
-  if (serverVersion == null) return false;
-  const comparison = compareVersions(serverVersion, CUSTOM_IMAGES_MIN_SERVER_VERSION);
-  return comparison == null || comparison >= 0;
+  return serverAtLeast(serverVersion, CUSTOM_IMAGES_MIN_SERVER_VERSION);
 }
 
 /** Does the connected server honour a Custom Image's declared bleed
- *  (POST /api/customs/{hash}?bleed_mm=)? Same null/unparseable semantics
- *  as serverSupportsBackPrinting. Only matters when some custom card in
- *  play is flagged; unflagged images keep working against older servers. */
+ *  (POST /api/customs/{hash}?bleed_mm=)? Only matters when some custom
+ *  card in play is flagged; unflagged images keep working against older
+ *  servers. */
 export function serverSupportsCustomBleed(serverVersion: string | null): boolean {
-  if (serverVersion == null) return false;
-  const comparison = compareVersions(serverVersion, CUSTOM_BLEED_MIN_SERVER_VERSION);
-  return comparison == null || comparison >= 0;
+  return serverAtLeast(serverVersion, CUSTOM_BLEED_MIN_SERVER_VERSION);
 }
 
-/** Does the connected server understand GenerateIn.custom_upscale? Same
- *  null/unparseable semantics as serverSupportsBackPrinting. */
+/** Does the connected server understand GenerateIn.custom_upscale? */
 export function serverSupportsCustomUpscale(serverVersion: string | null): boolean {
-  if (serverVersion == null) return false;
-  const comparison = compareVersions(serverVersion, CUSTOM_UPSCALE_MIN_SERVER_VERSION);
-  return comparison == null || comparison >= 0;
+  return serverAtLeast(serverVersion, CUSTOM_UPSCALE_MIN_SERVER_VERSION);
 }
 
-/** Does the connected server honour per-card back choices? Same
- *  null/unparseable semantics as serverSupportsBackPrinting. */
+/** Does the connected server honour per-card back choices? */
 export function serverSupportsPerCardBacks(serverVersion: string | null): boolean {
-  if (serverVersion == null) return false;
-  const comparison = compareVersions(serverVersion, PER_CARD_BACKS_MIN_SERVER_VERSION);
-  return comparison == null || comparison >= 0;
+  return serverAtLeast(serverVersion, PER_CARD_BACKS_MIN_SERVER_VERSION);
 }
 
-/** Does the connected server print Back Cards? Same null/unparseable
- *  semantics as serverSupportsBackPrinting. */
+/** Does the connected server print Back Cards? */
 export function serverSupportsBackCards(serverVersion: string | null): boolean {
-  if (serverVersion == null) return false;
-  const comparison = compareVersions(serverVersion, BACK_CARD_MIN_SERVER_VERSION);
-  return comparison == null || comparison >= 0;
+  return serverAtLeast(serverVersion, BACK_CARD_MIN_SERVER_VERSION);
 }
 
 /** Does the connected server have the MPC Fill routes and understand
- *  face_overrides? Same null/unparseable semantics as
- *  serverSupportsBackPrinting. */
+ *  face_overrides? */
 export function serverSupportsMpcFill(serverVersion: string | null): boolean {
-  if (serverVersion == null) return false;
-  const comparison = compareVersions(serverVersion, MPC_FILL_MIN_SERVER_VERSION);
-  return comparison == null || comparison >= 0;
+  return serverAtLeast(serverVersion, MPC_FILL_MIN_SERVER_VERSION);
 }
 
-/** Does the connected server have the /api/library routes? Same
- *  null/unparseable semantics as serverSupportsBackPrinting. */
+/** Does the connected server have the /api/library routes? */
 export function serverSupportsLibraryUpscale(serverVersion: string | null): boolean {
-  if (serverVersion == null) return false;
-  const comparison = compareVersions(serverVersion, LIBRARY_UPSCALE_MIN_SERVER_VERSION);
-  return comparison == null || comparison >= 0;
+  return serverAtLeast(serverVersion, LIBRARY_UPSCALE_MIN_SERVER_VERSION);
 }
 
 /** Does the connected server draw cutter registration marks and serve
- *  /api/pdf/cut-file? Same null/unparseable semantics as
- *  serverSupportsBackPrinting. */
+ *  /api/pdf/cut-file? */
 export function serverSupportsCutterMarks(serverVersion: string | null): boolean {
-  if (serverVersion == null) return false;
-  const comparison = compareVersions(serverVersion, CUTTER_MARKS_MIN_SERVER_VERSION);
-  return comparison == null || comparison >= 0;
+  return serverAtLeast(serverVersion, CUTTER_MARKS_MIN_SERVER_VERSION);
 }
 
 /** Does the connected server understand the export output options (image
- *  format, bleed) and serve the export job routes? Same null/unparseable
- *  semantics as serverSupportsBackPrinting. */
+ *  format, bleed) and serve the export job routes? */
 export function serverSupportsExportOptions(serverVersion: string | null): boolean {
-  if (serverVersion == null) return false;
-  const comparison = compareVersions(serverVersion, EXPORT_OPTIONS_MIN_SERVER_VERSION);
-  return comparison == null || comparison >= 0;
+  return serverAtLeast(serverVersion, EXPORT_OPTIONS_MIN_SERVER_VERSION);
 }
 
 // Server-readiness gate. Local mode's sidecar can take real time to

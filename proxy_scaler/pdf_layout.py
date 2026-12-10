@@ -433,7 +433,7 @@ class CornerRadius(str, Enum):
     CARD_CORNER_RADIUS_MM, what an ordinary die cuts. "alpha_cards":
     Limited Edition Alpha printings at ALPHA_CORNER_RADIUS_MM, the rest
     modern, for someone who owns an Alpha die. "all_cards": every card at
-    Alpha's. "custom": every card at PageLayout.custom_corner_radius_mm."""
+    Alpha's. "custom": every card at GuideStyle.custom_corner_radius_mm."""
 
     MODERN = "modern"
     ALPHA_CARDS = "alpha_cards"
@@ -452,6 +452,28 @@ def hex_to_rgb(color: str) -> tuple[int, int, int]:
 
 def rgb_to_hex(rgb: tuple[int, int, int]) -> str:
     return "#{:02X}{:02X}{:02X}".format(*rgb)
+
+
+@dataclass(frozen=True)
+class GuideStyle:
+    """How the guides look, as set in the Guides section: colours, line
+    and corner styles, the corner radius and the Card Guide offset. None of
+    it moves a card. resolve_page_layout passes it through unchanged apart
+    from capping card_guide_offset_mm to fit the bleed. The guides' widths
+    and the Card Guides' length stay on PageLayout itself: every server
+    understands those, and the offset cap is worked out from the width."""
+
+    card_guide_color: tuple[int, int, int] = _MARK_COLOR
+    page_guide_color: tuple[int, int, int] = _OUTER_LINE_COLOR
+    card_guide_line: GuideLine = GuideLine.SOLID
+    page_guide_line: GuideLine = GuideLine.SOLID
+    card_guide_corners: GuideCorners = GuideCorners.SQUARE
+    corner_radius: CornerRadius = CornerRadius.MODERN
+    custom_corner_radius_mm: float = CARD_CORNER_RADIUS_MM
+    # How far Card Guides sit out from the trim line, onto the bleed. On a
+    # PageLayout it is already limited so the stroke stays on the bleed
+    # (see resolve_page_layout).
+    card_guide_offset_mm: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -476,17 +498,7 @@ class PageLayout:
     guide_length_mm: float  # Card Guides' arm/tail length
     cards_per_page: int
     page_guide_width_pt: float = _MARK_WIDTH_PT
-    card_guide_color: tuple[int, int, int] = _MARK_COLOR
-    page_guide_color: tuple[int, int, int] = _OUTER_LINE_COLOR
-    card_guide_line: GuideLine = GuideLine.SOLID
-    page_guide_line: GuideLine = GuideLine.SOLID
-    card_guide_corners: GuideCorners = GuideCorners.SQUARE
-    corner_radius: CornerRadius = CornerRadius.MODERN
-    custom_corner_radius_mm: float = CARD_CORNER_RADIUS_MM
-    # How far Card Guides sit out from the trim line, onto the bleed.
-    # Already limited so the stroke stays on the bleed (see
-    # resolve_page_layout).
-    card_guide_offset_mm: float = 0.0
+    guides: GuideStyle = dataclasses.field(default_factory=GuideStyle)
 
 
 def resolve_page_layout(
@@ -503,14 +515,7 @@ def resolve_page_layout(
     guide_width_pt: float = _MARK_WIDTH_PT,
     guide_length_mm: float = _MARK_LENGTH_MM,
     page_guide_width_pt: float | None = None,
-    card_guide_color: tuple[int, int, int] = _MARK_COLOR,
-    page_guide_color: tuple[int, int, int] = _OUTER_LINE_COLOR,
-    card_guide_line: GuideLine = GuideLine.SOLID,
-    page_guide_line: GuideLine = GuideLine.SOLID,
-    card_guide_corners: GuideCorners = GuideCorners.SQUARE,
-    corner_radius: CornerRadius = CornerRadius.MODERN,
-    custom_corner_radius_mm: float = CARD_CORNER_RADIUS_MM,
-    card_guide_offset_mm: float = 0.0,
+    guides: GuideStyle = GuideStyle(),
 ) -> PageLayout:
     """Resolve a full print-grid geometry from freely user-configurable
     dimensions. Does NOT raise if the grid doesn't fit the page — unlike
@@ -522,7 +527,7 @@ def resolve_page_layout(
     `page_guide_width_pt` defaults to the Card Guides' width — the two
     kinds shared one width before they could be set apart.
 
-    `card_guide_offset_mm` is silently limited so the whole Card Guide
+    `guides.card_guide_offset_mm` is silently limited so the whole Card Guide
     stroke stays on the bleed: at most `bleed_mm` less the stroke's width.
     The offset moves the guides onto the bleed, it never adds any; capped
     at `bleed_mm` alone, the stroke would sit just outside the bleed, and
@@ -534,7 +539,7 @@ def resolve_page_layout(
         raise ValueError("Columns/rows must be positive")
     if bleed_mm < 0 or spacing_x_mm < 0 or spacing_y_mm < 0:
         raise ValueError("Bleed/spacing must not be negative")
-    if card_guide_offset_mm < 0:
+    if guides.card_guide_offset_mm < 0:
         raise ValueError("Card Guide offset must not be negative")
 
     bled_card_w = CARD_WIDTH_MM + 2 * bleed_mm
@@ -567,15 +572,12 @@ def resolve_page_layout(
         page_guide_width_pt=(
             guide_width_pt if page_guide_width_pt is None else page_guide_width_pt
         ),
-        card_guide_color=card_guide_color,
-        page_guide_color=page_guide_color,
-        card_guide_line=card_guide_line,
-        page_guide_line=page_guide_line,
-        card_guide_corners=card_guide_corners,
-        corner_radius=corner_radius,
-        custom_corner_radius_mm=custom_corner_radius_mm,
-        card_guide_offset_mm=min(
-            card_guide_offset_mm, max(0.0, bleed_mm - _pt_to_mm(guide_width_pt))
+        guides=dataclasses.replace(
+            guides,
+            card_guide_offset_mm=min(
+                guides.card_guide_offset_mm,
+                max(0.0, bleed_mm - _pt_to_mm(guide_width_pt)),
+            ),
         ),
     )
 
@@ -638,16 +640,16 @@ def cell_corner_radii(
 ) -> list[float]:
     """The corner radius of each grid cell, row-major, `cards_per_page`
     long: what that cell's rounded Card Guides and cut-file trim box
-    follow, per layout.corner_radius. An empty cell (a partial page, or
+    follow, per layout.guides.corner_radius. An empty cell (a partial page, or
     cells shorter than the grid) takes the page's base radius. A Back
     Page cell carries the same PrintSlot as its front, so the card's
     Alpha-ness follows it to the mirrored position."""
-    if layout.corner_radius is CornerRadius.ALL_CARDS:
+    if layout.guides.corner_radius is CornerRadius.ALL_CARDS:
         return [ALPHA_CORNER_RADIUS_MM] * layout.cards_per_page
-    if layout.corner_radius is CornerRadius.CUSTOM:
-        return [layout.custom_corner_radius_mm] * layout.cards_per_page
+    if layout.guides.corner_radius is CornerRadius.CUSTOM:
+        return [layout.guides.custom_corner_radius_mm] * layout.cards_per_page
     radii = [CARD_CORNER_RADIUS_MM] * layout.cards_per_page
-    if layout.corner_radius is CornerRadius.ALPHA_CARDS:
+    if layout.guides.corner_radius is CornerRadius.ALPHA_CARDS:
         for i, slot in enumerate(cells[: layout.cards_per_page]):
             if slot is not None and is_alpha_face(slot.front):
                 radii[i] = ALPHA_CORNER_RADIUS_MM
@@ -692,7 +694,7 @@ def _draw_cut_marks(
     ordering: even indices are leading (left/top) edges, odd are trailing
     (right/bottom).
 
-    Card Guides are then moved a further layout.card_guide_offset_mm out
+    Card Guides are then moved a further layout.guides.card_guide_offset_mm out
     onto the bleed, so a cut a little off the trim line still leaves no
     guide ink on the card. A rounded mark keeps the card corner's centre
     and grows its radius by the same amount. Page Guides stay on the
@@ -747,8 +749,8 @@ def _draw_cut_marks(
         grid_x0, grid_x1 = xs[0], xs[-1]
         grid_y0, grid_y1 = ys[0], ys[-1]
         pdf.set_line_width(width_mm)
-        pdf.set_draw_color(*layout.page_guide_color)
-        line_style = layout.page_guide_line
+        pdf.set_draw_color(*layout.guides.page_guide_color)
+        line_style = layout.guides.page_guide_line
 
         def page_line(x1: float, y1: float, x2: float, y2: float) -> None:
             """From (x1, y1) at the grid out to (x2, y2) toward the edge."""
@@ -789,13 +791,13 @@ def _draw_cut_marks(
         # How far each guide's centreline sits out from the trim line: half
         # the stroke puts the ink's inner edge on the line, and the offset
         # moves it that much further out onto the bleed.
-        outward = width_mm / 2 + layout.card_guide_offset_mm
+        outward = width_mm / 2 + layout.guides.card_guide_offset_mm
         xs, ys = nudged(trim_xs, outward), nudged(trim_ys, outward)
         length = layout.guide_length_mm
-        line_style = layout.card_guide_line
+        line_style = layout.guides.card_guide_line
         pdf.set_line_width(width_mm)
-        pdf.set_draw_color(*layout.card_guide_color)
-        if layout.card_guide_corners is GuideCorners.ROUNDED:
+        pdf.set_draw_color(*layout.guides.card_guide_color)
+        if layout.guides.card_guide_corners is GuideCorners.ROUNDED:
             radii = (
                 [CARD_CORNER_RADIUS_MM] * layout.cards_per_page
                 if corner_radii is None

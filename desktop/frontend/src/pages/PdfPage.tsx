@@ -49,6 +49,7 @@ import type {
 import { toast } from "../toasts";
 import SidebarColumn from "../components/SidebarColumn";
 import GuidesSection, { ALPHA_CUT_FILE_NOTE } from "../components/GuidesSection";
+import { MM_PER_IN } from "../units";
 
 // Render progress ticks about once a second per card image, so a
 // sub-second poll keeps the bar responsive without hammering the server.
@@ -120,7 +121,6 @@ type LayoutSettings = Omit<PdfLayoutRequest, "project_tag" | "entries" | "projec
 // The slider's 5mm floor is below Studio's own minimum on purpose — a
 // few users run marks closer than Studio nominally allows — and the
 // hint says what the normal values are.
-const MM_PER_IN = 25.4;
 const INSET_MIN_MM = 5;
 const INSET_MAX_MM = 40;
 const STANDARD_INSET_MM = 10;

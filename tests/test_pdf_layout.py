@@ -22,6 +22,7 @@ from proxy_scaler.pdf_layout import (
     fit_bled_image,
     build_pdf,
     FlipEdge,
+    GuideStyle,
     GuideVisibility,
     PageOrder,
     PrintSlot,
@@ -232,7 +233,7 @@ def test_draw_cut_marks_ink_stays_off_the_cards(offset: float) -> None:
                 (min(x1, x2) - half, min(y1, y2) - half, max(x1, x2) + half, max(y1, y2) + half)
             )
 
-    layout = _a4_portrait_layout(card_guide_offset_mm=offset)
+    layout = _a4_portrait_layout(guides=GuideStyle(card_guide_offset_mm=offset))
     pdf = _RecordingPdf()
     _draw_cut_marks(pdf, layout)  # type: ignore[arg-type]
     assert pdf.strokes
@@ -258,17 +259,21 @@ def test_card_guide_offset_is_limited_to_the_bleed() -> None:
     """Limited so the whole stroke stays on the bleed: bleed less the
     Card Guides' stroke width (0.75pt ≈ 0.2646mm by default)."""
     stroke = 0.75 / 72 * 25.4
-    assert _a4_portrait_layout(bleed_mm=1.0, card_guide_offset_mm=0.5).card_guide_offset_mm == 0.5
-    capped = _a4_portrait_layout(bleed_mm=1.0, card_guide_offset_mm=1.5).card_guide_offset_mm
-    assert capped == pytest.approx(1.0 - stroke)
-    wide = _a4_portrait_layout(bleed_mm=1.0, guide_width_pt=2.0, card_guide_offset_mm=1.5)
-    assert wide.card_guide_offset_mm == pytest.approx(1.0 - 2.0 / 72 * 25.4)
+
+    def offset_printed(offset: float, **overrides) -> float:
+        layout = _a4_portrait_layout(guides=GuideStyle(card_guide_offset_mm=offset), **overrides)
+        return layout.guides.card_guide_offset_mm
+
+    assert offset_printed(0.5, bleed_mm=1.0) == 0.5
+    assert offset_printed(1.5, bleed_mm=1.0) == pytest.approx(1.0 - stroke)
+    wide = offset_printed(1.5, bleed_mm=1.0, guide_width_pt=2.0)
+    assert wide == pytest.approx(1.0 - 2.0 / 72 * 25.4)
     # A bleed thinner than the stroke leaves no room: the guide stays on
     # the trim line.
-    assert _a4_portrait_layout(bleed_mm=0.1, card_guide_offset_mm=1.0).card_guide_offset_mm == 0.0
-    assert _a4_portrait_layout(bleed_mm=0.0, card_guide_offset_mm=1.0).card_guide_offset_mm == 0.0
+    assert offset_printed(1.0, bleed_mm=0.1) == 0.0
+    assert offset_printed(1.0, bleed_mm=0.0) == 0.0
     with pytest.raises(ValueError):
-        _a4_portrait_layout(card_guide_offset_mm=-0.25)
+        offset_printed(-0.25)
 
 
 def test_square_card_guide_corner_stays_on_the_bleed_at_the_largest_offset() -> None:
@@ -278,7 +283,7 @@ def test_square_card_guide_corner_stays_on_the_bleed_at_the_largest_offset() -> 
     its stroke must lie inside the bled card that corner belongs to."""
     from proxy_scaler.pdf_layout import _MARK_COLOR, _draw_cut_marks
 
-    layout = _a4_portrait_layout(bleed_mm=1.0, card_guide_offset_mm=1.5)
+    layout = _a4_portrait_layout(bleed_mm=1.0, guides=GuideStyle(card_guide_offset_mm=1.5))
     rec = _StyleRecorder()
     _draw_cut_marks(rec, layout, page_guides=False)  # type: ignore[arg-type]
     half = rec.line_width / 2
@@ -324,7 +329,9 @@ def test_card_guide_offset_moves_only_card_guides_out() -> None:
 
     offset = 0.5
     base_card, base_page = lines(_a4_portrait_layout())
-    moved_card, moved_page = lines(_a4_portrait_layout(card_guide_offset_mm=offset))
+    moved_card, moved_page = lines(
+        _a4_portrait_layout(guides=GuideStyle(card_guide_offset_mm=offset))
+    )
     assert moved_page == base_page
 
     # Every "+" is drawn from its corner, so (x1, y1) is the corner point.
@@ -352,9 +359,14 @@ def test_card_guide_offset_grows_rounded_arcs_about_the_same_centre() -> None:
         return out
 
     offset = 0.5
-    base = arcs(_a4_portrait_layout(card_guide_corners=GuideCorners.ROUNDED))
+    base = arcs(_a4_portrait_layout(guides=GuideStyle(card_guide_corners=GuideCorners.ROUNDED)))
     moved = arcs(
-        _a4_portrait_layout(card_guide_corners=GuideCorners.ROUNDED, card_guide_offset_mm=offset)
+        _a4_portrait_layout(
+            guides=GuideStyle(
+                card_guide_corners=GuideCorners.ROUNDED,
+                card_guide_offset_mm=offset,
+            ),
+        )
     )
     assert moved.keys() == base.keys()
     for centre, r in base.items():
@@ -420,8 +432,7 @@ def test_each_guide_kind_draws_in_its_own_color_and_width() -> None:
     layout = _a4_portrait_layout(
         guide_width_pt=0.5,
         page_guide_width_pt=2.0,
-        card_guide_color=(255, 0, 255),
-        page_guide_color=(0, 0, 255),
+        guides=GuideStyle(card_guide_color=(255, 0, 255), page_guide_color=(0, 0, 255)),
     )
     rec = _StyleRecorder()
     _draw_cut_marks(rec, layout)  # type: ignore[arg-type]
@@ -449,10 +460,12 @@ def test_a_dashed_kind_is_dashed_alone_and_the_pattern_is_reset(dashed_kind) -> 
     from proxy_scaler.pdf_layout import GuideLine, _draw_cut_marks
 
     layout = _a4_portrait_layout(
-        card_guide_line=GuideLine.DASHED if dashed_kind == "card" else GuideLine.SOLID,
-        page_guide_line=GuideLine.DASHED if dashed_kind == "page" else GuideLine.SOLID,
-        card_guide_color=(1, 1, 1),
-        page_guide_color=(2, 2, 2),
+        guides=GuideStyle(
+            card_guide_line=GuideLine.DASHED if dashed_kind == "card" else GuideLine.SOLID,
+            page_guide_line=GuideLine.DASHED if dashed_kind == "page" else GuideLine.SOLID,
+            card_guide_color=(1, 1, 1),
+            page_guide_color=(2, 2, 2),
+        ),
     )
     rec = _StyleRecorder()
     _draw_cut_marks(rec, layout)  # type: ignore[arg-type]
@@ -488,10 +501,12 @@ def test_dashed_pieces_start_at_the_corner_and_the_grid() -> None:
     from proxy_scaler.pdf_layout import GuideLine, _draw_cut_marks
 
     layout = _a4_portrait_layout(
-        card_guide_line=GuideLine.DASHED,
-        page_guide_line=GuideLine.DASHED,
-        card_guide_color=(1, 1, 1),
-        page_guide_color=(2, 2, 2),
+        guides=GuideStyle(
+            card_guide_line=GuideLine.DASHED,
+            page_guide_line=GuideLine.DASHED,
+            card_guide_color=(1, 1, 1),
+            page_guide_color=(2, 2, 2),
+        ),
     )
     rec = _StyleRecorder()
     _draw_cut_marks(rec, layout)  # type: ignore[arg-type]
@@ -535,7 +550,10 @@ def test_rounded_card_guides_hug_each_cards_corner() -> None:
     card."""
     from proxy_scaler.pdf_layout import CARD_CORNER_RADIUS_MM, GuideCorners, _draw_cut_marks
 
-    layout = _a4_portrait_layout(card_guide_corners=GuideCorners.ROUNDED, spacing_x_mm=2.0)
+    layout = _a4_portrait_layout(
+        spacing_x_mm=2.0,
+        guides=GuideStyle(card_guide_corners=GuideCorners.ROUNDED),
+    )
     rec = _StyleRecorder()
     _draw_cut_marks(rec, layout, page_guides=False)  # type: ignore[arg-type]
     arcs = [c for c in rec.calls if c["kind"] == "arc"]
@@ -607,18 +625,20 @@ def test_cell_corner_radii_follow_corner_radius() -> None:
 
     plain = _a4_portrait_layout()
     assert cell_corner_radii(cells, plain) == [M] * 9
-    every = _a4_portrait_layout(corner_radius=CornerRadius.ALL_CARDS)
+    every = _a4_portrait_layout(guides=GuideStyle(corner_radius=CornerRadius.ALL_CARDS))
     assert cell_corner_radii(cells, every) == [A] * 9
-    only = _a4_portrait_layout(corner_radius=CornerRadius.ALPHA_CARDS)
+    only = _a4_portrait_layout(guides=GuideStyle(corner_radius=CornerRadius.ALPHA_CARDS))
     assert cell_corner_radii(cells, only) == [A] + [M] * 8
-    own = _a4_portrait_layout(corner_radius=CornerRadius.CUSTOM, custom_corner_radius_mm=3.2)
+    own = _a4_portrait_layout(
+        guides=GuideStyle(corner_radius=CornerRadius.CUSTOM, custom_corner_radius_mm=3.2),
+    )
     assert cell_corner_radii(cells, own) == [3.2] * 9
 
 
 def test_alpha_corner_follows_its_card_to_the_mirrored_back_cell() -> None:
     from proxy_scaler.pdf_layout import ALPHA_CORNER_RADIUS_MM, CornerRadius, cell_corner_radii
 
-    layout = _a4_portrait_layout(corner_radius=CornerRadius.ALPHA_CARDS)
+    layout = _a4_portrait_layout(guides=GuideStyle(corner_radius=CornerRadius.ALPHA_CARDS))
     alpha = _slot(_face("bolt", None, "Lightning Bolt", "Lightning Bolt", "lea", "161", 800))
     modern = _slot(_face("sol", None, "Sol Ring", "Sol Ring", "c21", "263", 800))
     back = back_page_cells([alpha, modern, modern], layout=layout, flip_edge=FlipEdge.LONG)
@@ -640,9 +660,11 @@ def test_rounded_card_guides_take_each_cells_own_radius() -> None:
     )
 
     layout = _a4_portrait_layout(
-        card_guide_corners=GuideCorners.ROUNDED,
-        card_guide_line=GuideLine.DASHED,
         spacing_x_mm=2.0,
+        guides=GuideStyle(
+            card_guide_corners=GuideCorners.ROUNDED,
+            card_guide_line=GuideLine.DASHED,
+        ),
     )
     radii = [CARD_CORNER_RADIUS_MM] * 9
     radii[4] = ALPHA_CORNER_RADIUS_MM  # the middle card
@@ -679,9 +701,11 @@ def test_styled_guides_render_into_a_real_pdf() -> None:
     from proxy_scaler.pdf_layout import GuideCorners, GuideLine, _draw_cut_marks
 
     layout = _a4_portrait_layout(
-        card_guide_corners=GuideCorners.ROUNDED,
-        card_guide_line=GuideLine.DASHED,
-        page_guide_line=GuideLine.DASHED,
+        guides=GuideStyle(
+            card_guide_corners=GuideCorners.ROUNDED,
+            card_guide_line=GuideLine.DASHED,
+            page_guide_line=GuideLine.DASHED,
+        ),
     )
     pdf = FPDF(orientation="portrait", unit="mm", format=(layout.page_w_mm, layout.page_h_mm))
     pdf.add_page()
@@ -694,9 +718,11 @@ def test_offset_card_guides_render_into_a_real_pdf(corners: str) -> None:
     from proxy_scaler.pdf_layout import GuideCorners, GuideLine, _draw_cut_marks
 
     layout = _a4_portrait_layout(
-        card_guide_corners=GuideCorners(corners),
-        card_guide_line=GuideLine.DASHED,
-        card_guide_offset_mm=0.75,
+        guides=GuideStyle(
+            card_guide_corners=GuideCorners(corners),
+            card_guide_line=GuideLine.DASHED,
+            card_guide_offset_mm=0.75,
+        ),
     )
     pdf = FPDF(orientation="portrait", unit="mm", format=(layout.page_w_mm, layout.page_h_mm))
     pdf.add_page()

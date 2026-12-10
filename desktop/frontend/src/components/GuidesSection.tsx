@@ -12,6 +12,7 @@ import type { ReactNode } from "react";
 import type { ProjectSettings } from "../api/project";
 import type { CornerRadius, GuideCorners, GuideLine } from "../api/types";
 import { CARD_GUIDE_OFFSET_MIN_SERVER_VERSION, GUIDE_STYLES_MIN_SERVER_VERSION } from "../config";
+import { mmToPt, ptToMm } from "../units";
 import ColorInput from "./ColorInput";
 import NumberInput from "./NumberInput";
 import SelectMenu from "./SelectMenu";
@@ -43,6 +44,18 @@ const OFFSET_TITLE =
   "so a cut that lands slightly off the line doesn't leave guide ink on the card. " +
   "This does not add bleed: the offset is capped so the guide stays on the bleed. " +
   "Raise Bleed if you need more room.";
+// Guide widths are stored and sent in points (the server's unit), but the
+// Width row shows mm like every other number here, so Offset's cap reads as
+// Bleed − Width. Shown to 2 decimals, the same as the cap note, so the two
+// add up on screen; stored to 4 so a typed mm value reads back unchanged.
+function widthToDisplay(pt: number): number {
+  return Number(ptToMm(pt).toFixed(2));
+}
+
+function widthFromDisplay(mm: number): number {
+  return Number(mmToPt(mm).toFixed(4));
+}
+
 export const ALPHA_CUT_FILE_NOTE =
   "Sheets With Alpha Cards Get Their Own Cut File — Downloads as a ZIP, One SVG per Sheet";
 const RADIUS_TITLE =
@@ -282,21 +295,21 @@ export default function GuidesSection({
           </>
         )}
 
-        <span className="guides-row-label" title="Stroke width, in points">
-          Width (pt)
+        <span className="guides-row-label" title="Stroke width, in millimetres">
+          Width (mm)
         </span>
         <NumberInput
-          step={0.05}
+          step={0.01}
           min={0}
-          value={values.guide_width_pt}
-          onChange={(v) => onChange("guide_width_pt", v)}
+          value={widthToDisplay(values.guide_width_pt)}
+          onChange={(mm) => onChange("guide_width_pt", widthFromDisplay(mm))}
         />
         <div title={styleTitle}>
           <NumberInput
-            step={0.05}
+            step={0.01}
             min={0}
-            value={values.page_guide_width_pt ?? values.guide_width_pt}
-            onChange={(v) => onChange("page_guide_width_pt", v)}
+            value={widthToDisplay(values.page_guide_width_pt ?? values.guide_width_pt)}
+            onChange={(mm) => onChange("page_guide_width_pt", widthFromDisplay(mm))}
             disabled={!stylesSupported}
           />
         </div>
