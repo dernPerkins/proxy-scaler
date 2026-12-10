@@ -157,6 +157,7 @@ export default function GuidesSection({
   backPrinting,
   stylesSupported,
   offsetSupported,
+  offsetPrintsMm,
 }: {
   values: GuideSettings;
   onChange: <K extends keyof GuideSettings>(key: K, value: GuideSettings[K]) => void;
@@ -167,9 +168,19 @@ export default function GuidesSection({
   stylesSupported: boolean;
   /** False against a server older than the Card Guide offset. */
   offsetSupported: boolean;
+  /** The offset the server will actually print, after capping it to fit
+   *  the bleed (the page preview's card_guide_offset_mm). Undefined while
+   *  the preview loads. */
+  offsetPrintsMm?: number;
 }) {
   const styleTitle = stylesSupported ? undefined : STYLES_UNSUPPORTED_TITLE;
   const notApplicable = <span className="guides-na" aria-hidden="true">—</span>;
+  // The server caps the offset so the guide stays on the bleed; say so
+  // when what was typed isn't what will print.
+  const offsetCapped =
+    offsetSupported &&
+    offsetPrintsMm != null &&
+    offsetPrintsMm < values.card_guide_offset_mm - 1e-6;
 
   return (
     <>
@@ -317,6 +328,11 @@ export default function GuidesSection({
           />
         </div>
         {notApplicable}
+        {offsetCapped && (
+          <span className="guides-span guides-note">
+            Capped at {offsetPrintsMm.toFixed(2)} mm to Fit the Bleed
+          </span>
+        )}
 
         <div className="guides-rule" />
 

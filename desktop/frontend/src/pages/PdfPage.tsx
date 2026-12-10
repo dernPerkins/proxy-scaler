@@ -868,6 +868,7 @@ export default function PdfPage() {
                 backPrinting={settings.back_printing}
                 stylesSupported={guideStylesSupported}
                 offsetSupported={guideOffsetSupported}
+                offsetPrintsMm={preview?.card_guide_offset_mm}
               />
 
               <h3 style={{ margin: "18px 0 14px" }}>Back printing</h3>

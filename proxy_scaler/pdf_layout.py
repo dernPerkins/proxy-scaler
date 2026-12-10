@@ -45,6 +45,12 @@ BLEED_MM = 1.0
 # CARD_WIDTH_MM / CARD_HEIGHT_MM / MM_PER_IN live in dpi.py (imported above)
 # so the mm trim box and the pixel raster can't drift apart.
 
+
+def _pt_to_mm(pt: float) -> float:
+    """A length in PDF points (1/72 in), such as a guide's stroke width, in mm."""
+    return pt / 72 * MM_PER_IN
+
+
 # Portrait-native (width, height) — a starting point for the UI's page-size
 # preset dropdown; actual page dimensions are freely user-editable from here.
 PAGE_SIZE_PRESETS_MM: dict[str, tuple[float, float]] = {
@@ -569,7 +575,7 @@ def resolve_page_layout(
         corner_radius=corner_radius,
         custom_corner_radius_mm=custom_corner_radius_mm,
         card_guide_offset_mm=min(
-            card_guide_offset_mm, max(0.0, bleed_mm - guide_width_pt / 72 * MM_PER_IN)
+            card_guide_offset_mm, max(0.0, bleed_mm - _pt_to_mm(guide_width_pt))
         ),
     )
 
@@ -710,8 +716,8 @@ def _draw_cut_marks(
         layout.bled_card_h_mm,
     )
 
-    def nudged(edges: list[float], half: float) -> list[float]:
-        return [e - half if i % 2 == 0 else e + half for i, e in enumerate(edges)]
+    def nudged(edges: list[float], by: float) -> list[float]:
+        return [e - by if i % 2 == 0 else e + by for i, e in enumerate(edges)]
 
     # The dash pattern in force, so pieces of equal length (every arm of
     # every "+") share one set_dash_pattern call instead of each making one.
@@ -735,7 +741,7 @@ def _draw_cut_marks(
             pattern[0] = None
 
     if page_guides:
-        width_mm = layout.page_guide_width_pt / 72 * MM_PER_IN
+        width_mm = _pt_to_mm(layout.page_guide_width_pt)
         half = width_mm / 2
         xs, ys = nudged(trim_xs, half), nudged(trim_ys, half)
         grid_x0, grid_x1 = xs[0], xs[-1]
@@ -779,13 +785,12 @@ def _draw_cut_marks(
         end_dashes()
 
     if card_guides:
-        width_mm = layout.guide_width_pt / 72 * MM_PER_IN
-        half = width_mm / 2
-        # Half the stroke puts the ink's inner edge on the trim line; the
-        # offset moves it that much further out. Below, `half` is only
-        # ever used for this outward distance, never for the stroke.
-        half += layout.card_guide_offset_mm
-        xs, ys = nudged(trim_xs, half), nudged(trim_ys, half)
+        width_mm = _pt_to_mm(layout.guide_width_pt)
+        # How far each guide's centreline sits out from the trim line: half
+        # the stroke puts the ink's inner edge on the line, and the offset
+        # moves it that much further out onto the bleed.
+        outward = width_mm / 2 + layout.card_guide_offset_mm
+        xs, ys = nudged(trim_xs, outward), nudged(trim_ys, outward)
         length = layout.guide_length_mm
         line_style = layout.card_guide_line
         pdf.set_line_width(width_mm)
@@ -817,20 +822,21 @@ def _draw_cut_marks(
             # fpdf2 strokes the arc doesn't matter. The mark's length
             # depends on its radius, so each radius is its own group.
             for r, corners in corners_by_r.items():
-                arc_mm = math.pi / 2 * (r + half)
+                arc_mm = math.pi / 2 * (r + outward)
                 mark_mm = 2 * length + arc_mm
                 dash_for(line_style, width_mm, mark_mm, phase_mm=length)
                 for x, y, into_x, into_y in corners:
                     # The arc's centre is the card corner's own: R in from
-                    # both (un-nudged) trim edges. Its radius is R + half,
-                    # so the stroke's inner edge is the card's curve.
-                    cx = x + into_x * (r + half)
-                    cy = y + into_y * (r + half)
-                    _corner_arc(pdf, cx, cy, r + half, into_x, into_y)
+                    # both (un-nudged) trim edges. Its radius is R + outward,
+                    # so the stroke's inner edge follows the card's curve,
+                    # the offset out from it.
+                    cx = x + into_x * (r + outward)
+                    cy = y + into_y * (r + outward)
+                    _corner_arc(pdf, cx, cy, r + outward, into_x, into_y)
                 dash_for(line_style, width_mm, mark_mm)
                 for x, y, into_x, into_y in corners:
-                    cx = x + into_x * (r + half)
-                    cy = y + into_y * (r + half)
+                    cx = x + into_x * (r + outward)
+                    cy = y + into_y * (r + outward)
                     # Each tail runs along its edge from where the arc
                     # meets it; drawn tip first, so its pattern starts on
                     # the tip's dash.
