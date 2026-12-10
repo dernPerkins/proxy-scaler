@@ -288,7 +288,7 @@ export const BACK_CARD_MIN_SERVER_VERSION = "0.6.0";
 // so the Guides section disables the Offset control and leaves it out of
 // the request. The release this ships in; packaging/set-version.py must
 // never rewrite it.
-export const CARD_GUIDE_OFFSET_MIN_SERVER_VERSION = "0.7.0";
+export const CARD_GUIDE_OFFSET_MIN_SERVER_VERSION = "0.6.1";
 
 function parseVersion(version: string): number[] | null {
   const parts = version.trim().split(".");
