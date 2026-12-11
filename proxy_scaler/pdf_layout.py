@@ -29,6 +29,7 @@ from .dpi import (
     target_pixels,
 )
 from .pipeline import FaceResult, _resize_to_dpi, group_by_face
+from .plugins import CardContext, PdfContext, PluginRegistry
 from .edge_extend import corner_radius_px, extend_edges
 
 # fpdf2 embeds raw PIL images losslessly (FlateDecode/zlib), which compresses
@@ -2177,6 +2178,8 @@ def build_pdf(
     on_progress: Callable[[int, int], None] | None = None,
     back_images: Mapping[str, BackSource] | None = None,
     default_back_hash: str | None = None,
+    plugins: PluginRegistry | None = None,
+    document_name: str | None = None,
 ) -> bytes:
     """Render pages of PrintSlots into a print-ready PDF, in memory.
 
@@ -2218,6 +2221,13 @@ def build_pdf(
     abort the build (pdf_jobs.PdfRenderCanceled does exactly that for a
     user-requested cancel); nothing here catches it, so the exception
     unwinds to the caller with no partial PDF produced.
+
+    `plugins` (see plugins.py) adjusts the output: every card hook runs on
+    each unique image once it is bled and before it is rotated or encoded,
+    and every PDF hook on the finished document (`document_name` is passed
+    on to them). None — the default, and what the CLI and the layout tests
+    get — runs none. A failing plugin raises plugins.PluginError, which
+    unwinds like a cancel: no partial PDF.
     """
     guides = guides or GuideVisibility()
     back_layout = back_layout or layout
@@ -2249,6 +2259,7 @@ def build_pdf(
         back: BackSource | None = None,
         *,
         rotate: bool = False,
+        is_back: bool = False,
     ) -> bytes:
         """Cached bled JPEG bytes for one source image. `face` is None for
         a Back Image, which has no generated-image record to carry a
@@ -2262,6 +2273,11 @@ def build_pdf(
         legitimately be needed both ways in one document, and keying on
         the path alone would serve whichever orientation happened to be
         encoded first.
+
+        `is_back` only feeds the plugins' CardContext.side, and stays out of
+        the key so the progress total (unique_image_count) still holds. A
+        file printed on both sides — a Back Card that is also in the deck —
+        is rendered once, and its hook sees the side of its first use.
         """
         key = (source, rotate)
         cached = cache.get(key)
@@ -2278,6 +2294,18 @@ def build_pdf(
                 includes_bleed=declared.includes_bleed,
                 image_bleed_mm=declared.bleed_mm,
             )
+        if plugins is not None and plugins.has_card_hooks:
+            side = "back" if is_back else "front"
+            ctx = (
+                CardContext.for_face(
+                    face, target="pdf", side=side, dpi=export_dpi, bleed_mm=layout.bleed_mm
+                )
+                if face is not None
+                else CardContext.for_back_image(
+                    source, target="pdf", dpi=export_dpi, bleed_mm=layout.bleed_mm
+                )
+            )
+            image = plugins.apply_card(image, ctx)
         if rotate:
             image = image.transpose(Image.Transpose.ROTATE_180)
         buf = io.BytesIO()
@@ -2325,7 +2353,11 @@ def build_pdf(
             # to avoid entirely by just re-wrapping the cached immutable
             # bytes.
             pdf.image(
-                io.BytesIO(encoded(source, face, back, rotate=is_back and rotate_backs)),
+                io.BytesIO(
+                    encoded(
+                        source, face, back, rotate=is_back and rotate_backs, is_back=is_back
+                    )
+                ),
                 x=x,
                 y=y,
                 w=page_layout.bled_card_w_mm,
@@ -2384,4 +2416,17 @@ def build_pdf(
                 back_page_cells(page_slots, layout=layout, flip_edge=flip_edge), is_back=True
             )
 
-    return bytes(pdf.output())
+    data = bytes(pdf.output())
+    if plugins is not None and plugins.has_pdf_hooks:
+        data = plugins.apply_pdf(
+            data,
+            PdfContext(
+                export_dpi=export_dpi,
+                page_count=pdf.pages_count,
+                page_w_mm=layout.page_w_mm,
+                page_h_mm=layout.page_h_mm,
+                back_printing=back_printing,
+                document_name=document_name,
+            ),
+        )
+    return data

@@ -1332,3 +1332,182 @@ def test_default_format_blank_fill_ships_only_per_card_backs(
     )
     assert some.namelist() == ["Deck/FRONT/001.png", "Deck/BACK/001.png"]
     assert some.read("Deck/BACK/001.png") == per_card_bytes
+
+
+# --- Export plugins (proxy_scaler/plugins.py) -------------------------------
+
+
+def _plugin_dir(tmp_path: Path, monkeypatch, **files: str) -> Path:
+    """A plugins directory holding `files` (name -> source), made the
+    server's, with the cached registry dropped so the next export loads it."""
+    from proxy_scaler import plugins
+
+    directory = tmp_path / "plugins"
+    directory.mkdir(exist_ok=True)
+    for name, source in files.items():
+        (directory / f"{name}.py").write_text(source)
+    monkeypatch.setenv(plugins.PLUGINS_DIR_ENV, str(directory))
+    plugins._reset_for_tests()
+    return directory
+
+
+_INVERT = """
+from PIL import ImageOps
+
+def process_card(image, ctx):
+    return ImageOps.invert(image)
+"""
+
+
+def test_card_plugin_turns_a_png_export_into_a_render(
+    client: TestClient, tmp_path: Path, monkeypatch
+) -> None:
+    """A card plugin forces the render path: the PNG entry is the adjusted
+    image, re-encoded — not the stored file byte-for-byte."""
+    db_path = tmp_path / "test.db"
+    stored = _seed_face(tmp_path, db_path, "tag-a", color=(10, 20, 30, 255))
+    _plugin_dir(tmp_path, monkeypatch, invert=_INVERT)
+
+    archive = _open_zip(client.post("/api/export/zip", json=_body(image_format="png")))
+    data = archive.read("Deck/FRONT/001.png")
+    assert data != stored.read_bytes()
+    img = Image.open(io.BytesIO(data))
+    assert img.size == SEED_SIZE
+    assert img.getpixel((100, 140)) == (245, 235, 225)
+
+
+def test_card_plugin_sees_zip_context_for_fronts_and_backs(
+    client: TestClient, tmp_path: Path, monkeypatch
+) -> None:
+    db_path = tmp_path / "test.db"
+    _seed_face(tmp_path, db_path, "tag-a", dpi=800)
+    content_hash, _stored = _seed_back()
+    log = tmp_path / "calls.txt"
+    _plugin_dir(
+        tmp_path,
+        monkeypatch,
+        record=f"""
+def process_card(image, ctx):
+    with open({str(log)!r}, "a") as f:
+        f.write(f"{{ctx.target}} {{ctx.side}} {{ctx.is_back_image}} {{ctx.card_name}} "
+                f"{{ctx.set_code}} {{ctx.dpi}} {{ctx.bleed_mm}}\\n")
+""",
+    )
+    resp = client.post(
+        "/api/export/zip",
+        json=_body(back_image_hash=content_hash, with_bleed=True, bleed_mm=2.0),
+    )
+    _open_zip(resp)
+    back_dpi = round(dpi_at_card_size(*SEED_SIZE))
+    assert sorted(log.read_text().splitlines()) == sorted(
+        [
+            "zip front False Sol Ring c21 800 2.0",
+            f"zip back True None None {back_dpi} 2.0",
+        ]
+    )
+
+
+def test_blank_reverse_is_not_passed_to_plugins(
+    client: TestClient, tmp_path: Path, monkeypatch
+) -> None:
+    """The generated white card for an empty Reverse is not art: it stays
+    white even with a plugin that inverts everything."""
+    db_path = tmp_path / "test.db"
+    _seed_face(tmp_path, db_path, "tag-a")
+    _plugin_dir(tmp_path, monkeypatch, invert=_INVERT)
+    resp = client.post(
+        "/api/export/zip",
+        json=_body(format="tcgplaytest", entries=[_entry(back_mode="blank")]),
+    )
+    archive = _open_zip(resp)
+    assert _is_white(_decode(archive, "Deck/BACK/001.png"))
+    # ...while the front did go through the plugin.
+    assert _decode(archive, "Deck/FRONT/001.png").getpixel((100, 140)) == (245, 235, 225)
+
+
+def test_failing_plugin_fails_the_export_with_its_name(
+    client: TestClient, tmp_path: Path, monkeypatch
+) -> None:
+    db_path = tmp_path / "test.db"
+    _seed_face(tmp_path, db_path, "tag-a")
+    _plugin_dir(
+        tmp_path,
+        monkeypatch,
+        levels="def process_card(image, ctx):\n    raise ValueError('bad curve')\n",
+    )
+    resp = client.post("/api/export/zip", json=_body())
+    assert resp.status_code == 500
+    assert "levels" in resp.json()["detail"] and "bad curve" in resp.json()["detail"]
+
+    job_id = client.post("/api/export/zip/jobs", json=_body()).json()["job_id"]
+    final = _await_export_job(client, job_id)
+    assert final["status"] == "failed"
+    assert "levels" in final["error"]
+    # Nothing half-built left behind.
+    assert not list(tmp_path.glob("*.zip"))
+
+
+def test_pdf_plugins_run_on_the_pdf_route(
+    client: TestClient, tmp_path: Path, monkeypatch
+) -> None:
+    db_path = tmp_path / "test.db"
+    _seed_face(tmp_path, db_path, "tag-a")
+    _plugin_dir(
+        tmp_path,
+        monkeypatch,
+        stamp="""
+def process_pdf(data, ctx):
+    return data + f"%stamped {ctx.document_name} {ctx.page_count}\\n".encode()
+""",
+    )
+    resp = client.post(
+        "/api/pdf",
+        json=_body(
+            project_name="My Deck",
+            page_width_mm=210.0,
+            page_height_mm=297.0,
+            cols=3,
+            rows=3,
+            export_dpi=300,
+            hide_card_guides_front=False,
+            hide_page_guides_front=False,
+            hide_card_guides_back=True,
+            hide_page_guides_back=True,
+        ),
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.content.endswith(b"%stamped My Deck 1\n")
+
+
+def test_plugins_route_lists_loaded_and_failed_plugins_and_reloads(
+    client: TestClient, tmp_path: Path, monkeypatch
+) -> None:
+    from proxy_scaler import plugins
+
+    directory = _plugin_dir(
+        tmp_path,
+        monkeypatch,
+        invert='"""Inverts every card."""\n' + _INVERT,
+        broken="def process_card(:\n",
+    )
+    body = client.get("/api/plugins").json()
+    assert body["enabled"] is True
+    assert body["directory"] == str(directory)
+    assert body["plugin_api"] == plugins.PLUGIN_API_VERSION
+    assert body["plugins"] == [
+        {
+            "name": "invert",
+            "source": str(directory / "invert.py"),
+            "hooks": ["process_card"],
+            "description": "Inverts every card.",
+        }
+    ]
+    (failure,) = body["failures"]
+    assert failure["name"] == "broken" and "SyntaxError" in failure["error"]
+
+    (directory / "broken.py").unlink()
+    (directory / "stamp.py").write_text("def process_pdf(data, ctx):\n    return None\n")
+    assert [p["name"] for p in client.get("/api/plugins").json()["plugins"]] == ["invert"]
+    reloaded = client.post("/api/plugins/reload").json()
+    assert [p["name"] for p in reloaded["plugins"]] == ["invert", "stamp"]
+    assert reloaded["failures"] == []

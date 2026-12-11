@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 
 import proxy_scaler
-from proxy_scaler import backs, db, device_probe
+from proxy_scaler import backs, db, device_probe, plugins
 from proxy_scaler.api.deps import get_db_path
 from proxy_scaler.api.schemas import (
     ClearGeneratedIn,
@@ -14,6 +14,9 @@ from proxy_scaler.api.schemas import (
     DiscardTagOut,
     GenPathsOut,
     ModelOptionOut,
+    PluginFailureOut,
+    PluginOut,
+    PluginsOut,
     TilePresetOut,
     VersionOut,
 )
@@ -132,6 +135,38 @@ def get_paths() -> GenPathsOut:
         weights_dir=str(Path(DEFAULT_WEIGHTS_DIR).resolve()),
         backs_dir=str(Path(DEFAULT_BACKS_DIR).resolve()),
     )
+
+
+def _plugins_out(registry: plugins.PluginRegistry) -> PluginsOut:
+    return PluginsOut(
+        enabled=registry.enabled,
+        directory=str(registry.directory) if registry.directory is not None else None,
+        plugin_api=plugins.PLUGIN_API_VERSION,
+        plugins=[
+            PluginOut(name=p.name, source=p.source, hooks=p.hooks, description=p.description)
+            for p in registry.plugins
+        ],
+        failures=[
+            PluginFailureOut(name=f.name, source=f.source, error=f.error)
+            for f in registry.failures
+        ],
+    )
+
+
+@router.get("/plugins", response_model=PluginsOut)
+def list_plugins() -> PluginsOut:
+    """The export plugins every PDF and ZIP export runs, plus any that
+    failed to load and why — the first place to look when a script seems
+    to do nothing."""
+    return _plugins_out(plugins.get_registry())
+
+
+@router.post("/plugins/reload", response_model=PluginsOut)
+def reload_plugins() -> PluginsOut:
+    """Re-scan the plugins directory, so an edited script takes effect
+    without restarting the server. Runs only files already on the
+    server's disk — there is deliberately no way to send one."""
+    return _plugins_out(plugins.reload_plugins())
 
 
 @router.post("/generated-data/clear", response_model=ClearGeneratedOut)

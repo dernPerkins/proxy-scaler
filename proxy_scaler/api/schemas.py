@@ -906,6 +906,33 @@ class ClearGeneratedOut(BaseModel):
     notes: list[str]
 
 
+class PluginOut(BaseModel):
+    name: str
+    # File path, or "entry point module:attr" — on the server's machine.
+    source: str
+    # "process_card" and/or "process_pdf".
+    hooks: list[str]
+    description: str | None = None
+
+
+class PluginFailureOut(BaseModel):
+    name: str
+    source: str
+    error: str
+
+
+class PluginsOut(BaseModel):
+    """The export plugins this server runs (see proxy_scaler/plugins.py).
+    Read-only by design: plugins are installed by putting a file in
+    `directory` on the server's machine, never through the API."""
+
+    enabled: bool
+    directory: str | None
+    plugin_api: int
+    plugins: list[PluginOut]
+    failures: list[PluginFailureOut]
+
+
 class GenPathsOut(BaseModel):
     # Absolute paths as resolved on the generation server's machine — in
     # Remote mode these describe the remote host's filesystem, not the
