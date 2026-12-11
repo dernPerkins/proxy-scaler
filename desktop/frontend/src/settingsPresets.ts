@@ -33,7 +33,7 @@ export const PRESET_KINDS: readonly PresetKind[] = ["decklist", "pdf", "zip"];
 /** How each kind is named in the preset bar and manager. */
 export const PRESET_KIND_LABELS: Record<PresetKind, string> = {
   decklist: "Decklist",
-  pdf: "PDF",
+  pdf: "Print",
   zip: "ZIP",
 };
 

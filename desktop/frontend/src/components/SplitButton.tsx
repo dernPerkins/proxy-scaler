@@ -16,6 +16,8 @@ export default function SplitButton({
   disabled,
   title,
   primary,
+  menuLabel = "More options",
+  openUp,
 }: {
   label: ReactNode;
   onClick: () => void;
@@ -24,6 +26,11 @@ export default function SplitButton({
   disabled?: boolean;
   title?: string;
   primary?: boolean;
+  /** What the caret is called to a screen reader. */
+  menuLabel?: string;
+  /** Open the menu above the button: for one at the foot of a page, where
+   *  a menu below it would open off-screen. */
+  openUp?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLSpanElement>(null);
@@ -47,6 +54,14 @@ export default function SplitButton({
   }, [disabled]);
 
   const cls = primary ? "btn-primary" : undefined;
+  // Nothing to list: just the action, as an ordinary button.
+  if (options.length === 0) {
+    return (
+      <button className={cls} onClick={onClick} disabled={disabled} title={title}>
+        {label}
+      </button>
+    );
+  }
   return (
     <span className="split-button" ref={wrapRef}>
       <button className={cls} onClick={onClick} disabled={disabled} title={title}>
@@ -54,7 +69,7 @@ export default function SplitButton({
       </button>
       <button
         className={`${cls ?? ""} split-caret`.trim()}
-        aria-label="More upscale options"
+        aria-label={menuLabel}
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={disabled}
@@ -63,7 +78,7 @@ export default function SplitButton({
         ▾
       </button>
       {open && (
-        <div className="compare-menu split-menu" role="menu">
+        <div className={`compare-menu split-menu${openUp ? " split-menu-up" : ""}`} role="menu">
           {options.map((option) => (
             <button
               key={option.key}

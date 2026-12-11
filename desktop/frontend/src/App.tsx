@@ -108,7 +108,7 @@ const TABS: { to: string; label: string; letter?: string }[] = [
   { to: "/customs", label: "Customs" },
   { to: "/mpc", label: "MPC Fill" },
   { to: "/backs", label: "Backs" },
-  { to: "/pdf", label: "PDF", letter: "P" },
+  { to: "/pdf", label: "Print", letter: "P" },
   { to: "/export", label: "ZIP", letter: "E" },
   { to: "/tasks", label: "Tasks" },
 ];

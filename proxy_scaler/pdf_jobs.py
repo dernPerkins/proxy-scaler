@@ -30,11 +30,18 @@ result is handed over, and create_job() sweeps anything older than
 _TTL_SECONDS for the case where the client never comes back for it. A
 swept, cancelled or failed file job unlinks its file; a popped one hands
 ownership to the caller (the response that streams it).
+
+A page-image job that isn't archived (routers/pdf.py) finishes as a
+directory of files instead — `path` is that directory, `files` names what
+is in it — because its client fetches the pages one by one. Nothing pops
+it: the client discard()s it when it has them all, and the sweep is the
+backstop. Deleting a job's `path` removes a directory as readily as a file.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import threading
 import time
 import uuid
@@ -74,6 +81,8 @@ class PdfJob:
     # the registry owns for a ZIP.
     data: bytes | None = None
     path: Path | None = None
+    # A directory job's file names, in page order (see the module docstring).
+    files: tuple[str, ...] = ()
     error: str | None = None
     cancel_requested: bool = False
     updated_at: float = field(default_factory=time.monotonic)
@@ -88,6 +97,9 @@ def _unlink_quiet(path: Path | None) -> None:
     gone (the response that streamed it unlinks too), and a leak here is
     not worth failing a status update over."""
     if path is None:
+        return
+    if path.is_dir():
+        shutil.rmtree(path, ignore_errors=True)
         return
     try:
         os.unlink(path)
@@ -109,9 +121,9 @@ def _sweep_expired_locked() -> None:
         del _JOBS[job_id]
 
 
-def create_job(*, filename: str, total: int) -> PdfJob:
+def create_job(*, filename: str, total: int, files: tuple[str, ...] = ()) -> PdfJob:
     """Register a new job in the RENDERING state and return it."""
-    job = PdfJob(id=uuid.uuid4().hex, filename=filename, total=total)
+    job = PdfJob(id=uuid.uuid4().hex, filename=filename, total=total, files=files)
     with _LOCK:
         _sweep_expired_locked()
         _JOBS[job.id] = job
@@ -232,6 +244,21 @@ def pop_result_file(job_id: str) -> tuple[str, Path] | None:
             return None
         del _JOBS[job_id]
         return job.filename, job.path
+
+
+def discard(job_id: str) -> bool:
+    """Forget a job that is no longer rendering, deleting whatever it
+    still holds. For results nothing pops — a directory of page images the
+    client has finished fetching. Returns False for an unknown job, and
+    for one still rendering: that one is stopped with request_cancel, so
+    its thread unwinds through its own cleanup."""
+    with _LOCK:
+        job = _JOBS.get(job_id)
+        if job is None or job.status == RENDERING:
+            return False
+        _drop_file_locked(job)
+        del _JOBS[job_id]
+        return True
 
 
 def active_count() -> int:

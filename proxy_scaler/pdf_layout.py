@@ -9,14 +9,14 @@ from __future__ import annotations
 import dataclasses
 import io
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
 import numpy as np
 from fpdf import FPDF
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from .decklist import BackCard, DeckEntry, FaceOverride
 from .dpi import (
@@ -390,7 +390,7 @@ def _clip_edge_segment(
 
 
 def _draw_registration_marks(
-    pdf: FPDF, page_w_mm: float, page_h_mm: float, marks: RegistrationMarks
+    pdf: FPDF | _RasterCanvas, page_w_mm: float, page_h_mm: float, marks: RegistrationMarks
 ) -> None:
     """Solid black, filled (no stroke): a stroked outline would pick up the
     guide line width and blur the mark's edge the scanner locks on to."""
@@ -657,7 +657,7 @@ def cell_corner_radii(
 
 
 def _draw_cut_marks(
-    pdf: FPDF,
+    pdf: FPDF | _RasterCanvas,
     layout: PageLayout,
     *,
     card_guides: bool = True,
@@ -856,7 +856,7 @@ def _draw_cut_marks(
 
 
 def _corner_arc(
-    pdf: FPDF, cx: float, cy: float, radius: float, into_x: int, into_y: int
+    pdf: FPDF | _RasterCanvas, cx: float, cy: float, radius: float, into_x: int, into_y: int
 ) -> None:
     """The quarter of the circle at (cx, cy) facing away from the card.
     fpdf2 measures angles from 3 o'clock, clockwise on the page (y down):
@@ -2159,6 +2159,141 @@ def _bled_card(face: FaceResult, *, export_dpi: int, bleed_mm: float) -> Image.I
     return add_bleed(img, dpi=export_dpi, bleed_mm=bleed_mm, radius_px=radius)
 
 
+def _cell_image(
+    source: Path,
+    face: FaceResult | None,
+    back: BackSource | None,
+    *,
+    export_dpi: int,
+    bleed_mm: float,
+    rotate: bool,
+) -> Image.Image:
+    """One grid position's bled image at `export_dpi`, whatever it holds.
+    `face` is None for a Back Image, which has no generated-image record to
+    carry a native DPI and takes the cover-fit path instead, steered by its
+    own `back` declaration. `rotate` turns it upside down, for Back Pages
+    whose sheet turns about a horizontal axis (back_pages_are_rotated)."""
+    if face is not None:
+        image = _bled_card(face, export_dpi=export_dpi, bleed_mm=bleed_mm)
+    else:
+        declared = back or BackSource(source)
+        image = render_back_image(
+            source,
+            export_dpi=export_dpi,
+            bleed_mm=bleed_mm,
+            includes_bleed=declared.includes_bleed,
+            image_bleed_mm=declared.bleed_mm,
+        )
+    if rotate:
+        image = image.transpose(Image.Transpose.ROTATE_180)
+    return image
+
+
+def _placed_cells(
+    cells: Sequence[PrintSlot | None],
+    *,
+    is_back: bool,
+    page_layout: PageLayout,
+    back_images: Mapping[str, BackSource],
+    default_back_hash: str | None,
+    reverse_fill: ReverseFill,
+) -> Iterator[tuple[float, float, Path, FaceResult | None, BackSource | None]]:
+    """Every image one page prints, as (x_mm, y_mm, source, face, back):
+    where its bled box goes and what fills it. Shared by the PDF and the
+    page-image renderers so the two can't place a card differently."""
+    for idx, slot in enumerate(cells):
+        if slot is None:
+            continue
+        back: BackSource | None = None
+        face: FaceResult | None
+        if is_back:
+            source, face, back = resolve_reverse(
+                slot, back_images, default_back_hash, reverse_fill
+            )
+            if source is None:
+                # Nothing to print on this Reverse. Either deliberate (a
+                # blank back, by the project's or this card's own choice),
+                # or the missing-Back-Image case the router refuses up
+                # front. Both draw nothing; the page itself is still
+                # emitted, which is what keeps the sheet in register.
+                continue
+        else:
+            face = slot.front
+            source = face.out_path
+        col, row = idx % page_layout.cols, idx // page_layout.cols
+        yield (
+            page_layout.margin_x_mm + col * page_layout.cell_w_mm,
+            page_layout.margin_y_mm + row * page_layout.cell_h_mm,
+            source,
+            face,
+            back,
+        )
+
+
+def _draw_page_marks(
+    canvas: FPDF | _RasterCanvas,
+    cells: Sequence[PrintSlot | None],
+    page_layout: PageLayout,
+    *,
+    is_back: bool,
+    guides: GuideVisibility,
+    registration: RegistrationMarks | None,
+) -> None:
+    """Everything a page carries besides its cards: guides and cutter
+    registration marks, each per page kind."""
+    draw_marks = registration is not None and registration.drawn_on(is_back=is_back)
+    keep_out = (
+        registration_keep_out(page_layout.page_w_mm, page_layout.page_h_mm, registration)
+        if registration is not None and draw_marks
+        else ()
+    )
+    _draw_cut_marks(
+        canvas,
+        page_layout,
+        card_guides=not (
+            guides.hide_card_guides_back if is_back else guides.hide_card_guides_front
+        ),
+        page_guides=not (
+            guides.hide_page_guides_back if is_back else guides.hide_page_guides_front
+        ),
+        keep_out=keep_out,
+        corner_radii=cell_corner_radii(cells, page_layout),
+    )
+    if registration is not None and draw_marks:
+        _draw_registration_marks(
+            canvas, page_layout.page_w_mm, page_layout.page_h_mm, registration
+        )
+
+
+def _page_sequence(
+    pages: list[list[PrintSlot]],
+    *,
+    layout: PageLayout,
+    back_printing: bool,
+    flip_edge: FlipEdge,
+    page_order: PageOrder,
+) -> list[tuple[list[PrintSlot | None], bool]]:
+    """The document's pages in output order, as (cells, is_back). Front
+    cells are padded to the full grid; a Back Page's are its front's,
+    mirrored (back_page_cells)."""
+
+    def front_cells(page_slots: list[PrintSlot]) -> list[PrintSlot | None]:
+        padded: list[PrintSlot | None] = list(page_slots)
+        padded += [None] * (layout.cards_per_page - len(padded))
+        return padded
+
+    fronts = [(front_cells(page_slots), False) for page_slots in pages]
+    if not back_printing:
+        return fronts
+    backs = [
+        (back_page_cells(page_slots, layout=layout, flip_edge=flip_edge), True)
+        for page_slots in pages
+    ]
+    if page_order is PageOrder.FRONTS_THEN_BACKS:
+        return fronts + backs
+    return [page for pair in zip(fronts, backs) for page in pair]
+
+
 def build_pdf(
     pages: list[list[PrintSlot]],
     *,
@@ -2267,19 +2402,9 @@ def build_pdf(
         cached = cache.get(key)
         if cached is not None:
             return cached
-        if face is not None:
-            image = _bled_card(face, export_dpi=export_dpi, bleed_mm=layout.bleed_mm)
-        else:
-            declared = back or BackSource(source)
-            image = render_back_image(
-                source,
-                export_dpi=export_dpi,
-                bleed_mm=layout.bleed_mm,
-                includes_bleed=declared.includes_bleed,
-                image_bleed_mm=declared.bleed_mm,
-            )
-        if rotate:
-            image = image.transpose(Image.Transpose.ROTATE_180)
+        image = _cell_image(
+            source, face, back, export_dpi=export_dpi, bleed_mm=layout.bleed_mm, rotate=rotate
+        )
         buf = io.BytesIO()
         image.save(buf, format="JPEG", quality=_JPEG_QUALITY)
         data = buf.getvalue()
@@ -2296,29 +2421,14 @@ def build_pdf(
     def draw_page(cells: list[PrintSlot | None], *, is_back: bool) -> None:
         page_layout = back_layout if is_back else layout
         pdf.add_page()
-        for idx, slot in enumerate(cells):
-            if slot is None:
-                continue
-            back: BackSource | None = None
-            if is_back:
-                source, face, back = resolve_reverse(
-                    slot, back_images, default_back_hash, reverse_fill
-                )
-                if source is None:
-                    # Nothing to print on this Reverse. Either deliberate
-                    # (a blank back, by the project's or this card's own
-                    # choice), or the missing-Back-Image case the router
-                    # refuses up front. Both draw nothing; the page itself
-                    # is still emitted, which is what keeps the sheet in
-                    # register.
-                    continue
-            else:
-                face = slot.front
-                source = face.out_path
-
-            col, row = idx % page_layout.cols, idx // page_layout.cols
-            x = page_layout.margin_x_mm + col * page_layout.cell_w_mm
-            y = page_layout.margin_y_mm + row * page_layout.cell_h_mm
+        for x, y, source, face, back in _placed_cells(
+            cells,
+            is_back=is_back,
+            page_layout=page_layout,
+            back_images=back_images,
+            default_back_hash=default_back_hash,
+            reverse_fill=reverse_fill,
+        ):
             # Fresh BytesIO per call — fpdf2's fast DCTDecode passthrough
             # path re-reads from position 0 each time, but a shared object
             # across repeated copies of the same card is an easy footgun
@@ -2331,57 +2441,315 @@ def build_pdf(
                 w=page_layout.bled_card_w_mm,
                 h=page_layout.bled_card_h_mm,
             )
-
-        draw_marks = registration is not None and registration.drawn_on(is_back=is_back)
-        keep_out = (
-            registration_keep_out(page_layout.page_w_mm, page_layout.page_h_mm, registration)
-            if registration is not None and draw_marks
-            else ()
+        _draw_page_marks(
+            pdf,
+            cells,
+            page_layout,
+            is_back=is_back,
+            guides=guides,
+            registration=registration,
         )
-        corner_radii = cell_corner_radii(cells, page_layout)
-        if is_back:
-            _draw_cut_marks(
-                pdf,
-                page_layout,
-                card_guides=not guides.hide_card_guides_back,
-                page_guides=not guides.hide_page_guides_back,
-                keep_out=keep_out,
-                corner_radii=corner_radii,
-            )
-        else:
-            _draw_cut_marks(
-                pdf,
-                page_layout,
-                card_guides=not guides.hide_card_guides_front,
-                page_guides=not guides.hide_page_guides_front,
-                keep_out=keep_out,
-                corner_radii=corner_radii,
-            )
-        if registration is not None and draw_marks:
-            _draw_registration_marks(
-                pdf, page_layout.page_w_mm, page_layout.page_h_mm, registration
-            )
 
-    def front_cells(page_slots: list[PrintSlot]) -> list[PrintSlot | None]:
-        padded: list[PrintSlot | None] = list(page_slots)
-        padded += [None] * (layout.cards_per_page - len(padded))
-        return padded
-
-    if not back_printing:
-        for page_slots in pages:
-            draw_page(front_cells(page_slots), is_back=False)
-    elif page_order is PageOrder.FRONTS_THEN_BACKS:
-        for page_slots in pages:
-            draw_page(front_cells(page_slots), is_back=False)
-        for page_slots in pages:
-            draw_page(
-                back_page_cells(page_slots, layout=layout, flip_edge=flip_edge), is_back=True
-            )
-    else:
-        for page_slots in pages:
-            draw_page(front_cells(page_slots), is_back=False)
-            draw_page(
-                back_page_cells(page_slots, layout=layout, flip_edge=flip_edge), is_back=True
-            )
+    for cells, is_back in _page_sequence(
+        pages,
+        layout=layout,
+        back_printing=back_printing,
+        flip_edge=flip_edge,
+        page_order=page_order,
+    ):
+        draw_page(cells, is_back=is_back)
 
     return bytes(pdf.output())
+
+
+# --- Page images --------------------------------------------------------------
+#
+# The same sheets as build_pdf, one raster image per page at the export
+# DPI, for people whose print path takes images rather than a PDF.
+
+
+class _RasterCanvas:
+    """The slice of fpdf2's drawing API that _draw_cut_marks and
+    _draw_registration_marks use, drawn onto a PIL image instead — so the
+    guides on a page image come from the very code that draws the PDF's,
+    in the same mm coordinates, and cannot drift from them.
+
+    Strokes are butt-capped and centred on their coordinate, as in a PDF.
+    Nothing is anti-aliased: at print resolution a hard edge is what a
+    guide should have."""
+
+    def __init__(self, image: Image.Image, px_per_mm: float) -> None:
+        self._draw = ImageDraw.Draw(image)
+        self._s = px_per_mm
+        self._width_mm = 0.2
+        self._stroke: tuple[int, int, int] = (0, 0, 0)
+        self._fill: tuple[int, int, int] = (0, 0, 0)
+        self._dash: tuple[float, float, float] | None = None
+
+    def set_line_width(self, width: float) -> None:
+        self._width_mm = width
+
+    def set_draw_color(self, r: int, g: int, b: int) -> None:
+        self._stroke = (r, g, b)
+
+    def set_fill_color(self, r: int, g: int, b: int) -> None:
+        self._fill = (r, g, b)
+
+    def set_dash_pattern(self, dash: float = 0, gap: float = 0, phase: float = 0) -> None:
+        # fpdf2: no gap given means gaps as long as the dashes.
+        self._dash = (dash, gap or dash, phase) if dash > 0 else None
+
+    def _inked(self, length: float) -> list[tuple[float, float]]:
+        """The stretches of a `length`-long stroke that carry ink."""
+        if self._dash is None:
+            return [(0.0, length)]
+        dash, gap, phase = self._dash
+        period = dash + gap
+        spans: list[tuple[float, float]] = []
+        start = -(phase % period)
+        while start < length:
+            a, b = max(start, 0.0), min(start + dash, length)
+            if b > a:
+                spans.append((a, b))
+            start += period
+        return spans
+
+    def _span_px(self, lo_mm: float, hi_mm: float) -> tuple[int, int]:
+        """Inclusive pixel range covering [lo_mm, hi_mm], at least 1px."""
+        lo = round(lo_mm * self._s)
+        hi = max(lo + 1, round(hi_mm * self._s))
+        return lo, hi - 1
+
+    def _stroke_px(self, centre_mm: float) -> tuple[int, int]:
+        """Inclusive pixel range of the stroke's thickness about its centre
+        line: the same whole number of pixels wherever the line falls, so
+        two guides of one width never come out a pixel apart."""
+        width = max(1, round(self._width_mm * self._s))
+        lo = round(centre_mm * self._s - width / 2)
+        return lo, lo + width - 1
+
+    def line(self, x1: float, y1: float, x2: float, y2: float) -> None:
+        length = math.hypot(x2 - x1, y2 - y1)
+        if length <= 0:
+            return
+        ux, uy = (x2 - x1) / length, (y2 - y1) / length
+        for a, b in self._inked(length):
+            ax, ay, bx, by = x1 + ux * a, y1 + uy * a, x1 + ux * b, y1 + uy * b
+            if x1 == x2:
+                px0, px1 = self._stroke_px(ax)
+                py0, py1 = self._span_px(min(ay, by), max(ay, by))
+            elif y1 == y2:
+                px0, px1 = self._span_px(min(ax, bx), max(ax, bx))
+                py0, py1 = self._stroke_px(ay)
+            else:  # no guide is diagonal today; kept honest rather than wrong
+                self._draw.line(
+                    [(ax * self._s, ay * self._s), (bx * self._s, by * self._s)],
+                    fill=self._stroke,
+                    width=max(1, round(self._width_mm * self._s)),
+                )
+                continue
+            self._draw.rectangle([px0, py0, px1, py1], fill=self._stroke)
+
+    def arc(self, x: float, y: float, a: float, start_angle: float, end_angle: float) -> None:
+        """fpdf2's arc: (x, y) is the bounding box's top-left, `a` its
+        diameter, angles from 3 o'clock running clockwise on the page —
+        which is PIL's convention too. PIL strokes inward from its box, so
+        the box is grown by half the stroke to keep it centred."""
+        radius = a / 2
+        if radius <= 0:
+            return
+        cx, cy = x + radius, y + radius
+        outer = radius + self._width_mm / 2
+        box = [
+            (cx - outer) * self._s,
+            (cy - outer) * self._s,
+            (cx + outer) * self._s,
+            (cy + outer) * self._s,
+        ]
+        width = max(1, round(self._width_mm * self._s))
+        arc_mm = math.radians(end_angle - start_angle) * radius
+        for lo, hi in self._inked(arc_mm):
+            self._draw.arc(
+                box,
+                start_angle + math.degrees(lo / radius),
+                start_angle + math.degrees(hi / radius),
+                fill=self._stroke,
+                width=width,
+            )
+
+    def rect(self, x: float, y: float, w: float, h: float, style: str = "F") -> None:
+        px0, px1 = self._span_px(x, x + w)
+        py0, py1 = self._span_px(y, y + h)
+        self._draw.rectangle([px0, py0, px1, py1], fill=self._fill)
+
+
+# How many decoded card images render_page_images keeps between uses, in
+# bytes of RGB. A page image can't cache JPEG bytes the way build_pdf does
+# (it needs pixels, and a PNG page shouldn't inherit a JPEG's loss), and a
+# bled card at 1200 DPI is ~38MB decoded — so the cache is bounded by size
+# rather than holding every unique card of the deck. Sized to hold a few
+# cards at 1200 DPI (enough for the copies of one card, which sort next to
+# each other, and for a Back Image across a Back Page) and a whole deck at
+# 300.
+_PAGE_IMAGE_CACHE_BYTES = 256 * 1024 * 1024
+
+# What preparing one card costs at its peak, as a multiple of its finished
+# RGB size: the decoded RGBA, the corner flatten and the bleed fan-out each
+# hold several whole-image arrays at once. Measured at ~13x (a 39MB card at
+# 1200 DPI peaks ~510MB above where it started); rounded up so the whole
+# estimate lands on the measured peak of an A4 sheet at 1200 DPI (~1.4GB)
+# rather than under it.
+_CARD_PREP_PEAK_FACTOR = 18
+
+
+def page_sides(
+    page_count: int, *, back_printing: bool, page_order: PageOrder
+) -> list[bool]:
+    """is_back for each image render_page_images yields, in order — the
+    PDF's page order, without rendering anything."""
+    fronts, backs = [False] * page_count, [True] * page_count
+    if not back_printing:
+        return fronts
+    if page_order is PageOrder.FRONTS_THEN_BACKS:
+        return fronts + backs
+    return [side for pair in zip(fronts, backs) for side in pair]
+
+
+def page_image_pixels(layout: PageLayout, export_dpi: int) -> tuple[int, int]:
+    """The size of one page image: the sheet at `export_dpi`."""
+    px_per_mm = export_dpi / MM_PER_IN
+    return (
+        max(1, round(layout.page_w_mm * px_per_mm)),
+        max(1, round(layout.page_h_mm * px_per_mm)),
+    )
+
+
+def page_image_memory_estimate(
+    pages: list[list[PrintSlot]], *, layout: PageLayout, export_dpi: int
+) -> int:
+    """Roughly the most memory render_page_images holds at once, in bytes:
+    the page itself, the card cache, and one card being prepared.
+
+    The last term follows the largest SOURCE resolution, not the export
+    DPI: a card is flattened at its native size before it is resized, so a
+    300 DPI sheet made from 1200 DPI upscales still pays the 1200 DPI
+    price for a moment. An estimate for refusing the hopeless up front
+    (see host_memory), not an accounting."""
+    width, height = page_image_pixels(layout, export_dpi)
+    page_bytes = width * height * 3
+
+    def card_bytes(dpi: float) -> int:
+        w, h = bled_target_pixels(dpi, layout.bleed_mm)
+        return w * h * 3
+
+    source_dpi = max(
+        [export_dpi]
+        + [
+            face.dpi
+            for page in pages
+            for slot in page
+            for face in (slot.front, slot.reverse)
+            if face is not None
+        ]
+    )
+    cached = min(_PAGE_IMAGE_CACHE_BYTES, layout.cards_per_page * card_bytes(export_dpi))
+    return page_bytes + cached + _CARD_PREP_PEAK_FACTOR * card_bytes(source_dpi)
+
+
+def render_page_images(
+    pages: list[list[PrintSlot]],
+    *,
+    layout: PageLayout,
+    export_dpi: int,
+    guides: GuideVisibility | None = None,
+    back_printing: bool = False,
+    back_layout: PageLayout | None = None,
+    reverse_fill: ReverseFill = ReverseFill.BACK_IMAGE,
+    flip_edge: FlipEdge = FlipEdge.LONG,
+    page_order: PageOrder = PageOrder.DUPLEX,
+    registration: RegistrationMarks | None = None,
+    back_images: Mapping[str, BackSource] | None = None,
+    default_back_hash: str | None = None,
+    checkpoint: Callable[[], None] | None = None,
+) -> Iterator[tuple[bool, Image.Image]]:
+    """build_pdf's pages as raster images: yields (is_back, image) per
+    page, in the PDF's page order, each the whole sheet at `export_dpi` on
+    white. Same arguments and same meaning as build_pdf; the cards are
+    placed by the same _placed_cells and the marks drawn by the same
+    _draw_page_marks, so a page image is the PDF page, rasterised.
+
+    A generator on purpose: an A4 sheet at 1200 DPI is ~420MB of pixels,
+    so the caller encodes and drops each page before the next is built.
+
+    `checkpoint()` is called before each card image's expensive work and
+    may raise to abort (pdf_jobs.PdfRenderCanceled does)."""
+    guides = guides or GuideVisibility()
+    back_layout = back_layout or layout
+    back_images = back_images or {}
+    px_per_mm = export_dpi / MM_PER_IN
+    rotate_backs = back_pages_are_rotated(layout, flip_edge)
+
+    cache: dict[tuple[Path, bool], Image.Image] = {}
+    cached_bytes = 0
+
+    def cell_image(
+        source: Path, face: FaceResult | None, back: BackSource | None, rotate: bool
+    ) -> Image.Image:
+        nonlocal cached_bytes
+        key = (source, rotate)
+        image = cache.pop(key, None)
+        if image is None:
+            if checkpoint is not None:
+                checkpoint()
+            image = _cell_image(
+                source, face, back, export_dpi=export_dpi, bleed_mm=layout.bleed_mm, rotate=rotate
+            )
+            if image.mode != "RGB":  # convert() copies even when there is nothing to do
+                image = image.convert("RGB")
+            cached_bytes += image.width * image.height * 3
+        # Re-inserted either way, so the dict's order is least recently
+        # used first and eviction takes from the front.
+        cache[key] = image
+        while cached_bytes > _PAGE_IMAGE_CACHE_BYTES and len(cache) > 1:
+            evicted = cache.pop(next(iter(cache)))
+            cached_bytes -= evicted.width * evicted.height * 3
+        return image
+
+    for cells, is_back in _page_sequence(
+        pages,
+        layout=layout,
+        back_printing=back_printing,
+        flip_edge=flip_edge,
+        page_order=page_order,
+    ):
+        page_layout = back_layout if is_back else layout
+        page = Image.new("RGB", page_image_pixels(page_layout, export_dpi), (255, 255, 255))
+        for x, y, source, face, back in _placed_cells(
+            cells,
+            is_back=is_back,
+            page_layout=page_layout,
+            back_images=back_images,
+            default_back_hash=default_back_hash,
+            reverse_fill=reverse_fill,
+        ):
+            image = cell_image(source, face, back, is_back and rotate_backs)
+            x0, y0 = round(x * px_per_mm), round(y * px_per_mm)
+            box = (
+                round((x + page_layout.bled_card_w_mm) * px_per_mm) - x0,
+                round((y + page_layout.bled_card_h_mm) * px_per_mm) - y0,
+            )
+            # Pasted pixel for pixel: the image is already the bled card at
+            # this DPI, give or take the pixel its box's rounding moves by,
+            # and resampling it to chase that pixel would only soften it.
+            if abs(image.width - box[0]) > 2 or abs(image.height - box[1]) > 2:
+                image = image.resize(box, Image.Resampling.LANCZOS)
+            page.paste(image, (x0, y0))
+        _draw_page_marks(
+            _RasterCanvas(page, px_per_mm),
+            cells,
+            page_layout,
+            is_back=is_back,
+            guides=guides,
+            registration=registration,
+        )
+        yield is_back, page

@@ -149,11 +149,11 @@ export default function CardBackPicker({
   onOpenPicker,
 }: {
   card: CardRow;
-  /** This card's Back Card is printing as a card of its own (the PDF tab
+  /** This card's Back Card is printing as a card of its own (the Print tab
    *  is not pairing transform sides), not on this card's back. */
   backCardOnItsOwn?: boolean;
   /** This card's transform side is what prints on its back (a generated
-   *  double-faced card while the PDF tab pairs faces) — the per-card
+   *  double-faced card while the Print tab pairs faces) — the per-card
    *  choice is saved but has nowhere to land. */
   transformOnBack: boolean;
   /** Open the art picker on this card's Back (PickerSides.tsx), which is
@@ -174,10 +174,10 @@ export default function CardBackPicker({
     switch (resolved.kind) {
       case "card":
         return backCardOnItsOwn
-          ? `Back Card: ${resolved.back.printed_name ?? resolved.back.name} — prints as a card of its own. Turn on “print a double-faced card's transform side on its own back” on the PDF tab to print it on this card's back.`
+          ? `Back Card: ${resolved.back.printed_name ?? resolved.back.name} — prints as a card of its own. Turn on “print a double-faced card's transform side on its own back” on the Print tab to print it on this card's back.`
           : `Back: ${resolved.back.printed_name ?? resolved.back.name} (this card only)`;
       case "locked":
-        return "Back: this card's transform side. Turn off “print a double-faced card's transform side on its own back” on the PDF tab to use a back image.";
+        return "Back: this card's transform side. Turn off “print a double-faced card's transform side on its own back” on the Print tab to use a back image.";
       case "blank":
         return "Back: blank — nothing prints on this card's back";
       case "image":
@@ -436,7 +436,7 @@ function CardBackModal({
             <span>
               This card's transform side prints on its back, so the choice below is saved but
               not used. Turn off <strong>print a double-faced card's transform side on its own
-              back</strong> on the PDF tab to apply it.
+              back</strong> on the Print tab to apply it.
             </span>
           </div>
         )}

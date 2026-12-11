@@ -216,3 +216,22 @@ def test_reset_for_tests_unlinks_file_jobs(tmp_path) -> None:
     pdf_jobs.finish_file(job.id, archive)
     pdf_jobs._reset_for_tests()
     assert not archive.exists()
+
+
+def test_directory_job_is_removed_whole(tmp_path) -> None:
+    """A page-image job that isn't archived holds a directory; discarding
+    it (or any other drop) removes the directory, not just a file."""
+    job_dir = tmp_path / "pages"
+    job_dir.mkdir()
+    (job_dir / "deck-page-01.jpg").write_bytes(b"x")
+    job = pdf_jobs.create_job(filename="deck.zip", total=1, files=("deck-page-01.jpg",))
+
+    # Still rendering: discard refuses, so the render thread keeps its files.
+    assert pdf_jobs.discard(job.id) is False
+    assert pdf_jobs.finish_file(job.id, job_dir) is True
+    assert pdf_jobs.get(job.id).files == ("deck-page-01.jpg",)
+
+    assert pdf_jobs.discard(job.id) is True
+    assert not job_dir.exists()
+    assert pdf_jobs.get(job.id) is None
+    assert pdf_jobs.discard(job.id) is False

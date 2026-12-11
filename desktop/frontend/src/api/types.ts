@@ -676,6 +676,25 @@ export interface PdfJobStatus {
   error: string | null;
 }
 
+/** Mirrors PdfPageImagesIn: the sheet as one image per page. `archive`
+ *  picks the delivery — one ZIP, or the pages fetched one at a time (for
+ *  saving into a folder). */
+export type PageImageFormat = "jpg" | "png";
+
+export interface PageImagesJobRequest extends PdfLayoutRequest {
+  image_format: PageImageFormat;
+  archive: boolean;
+}
+
+/** Mirrors PdfPageImagesJobOut. Polled and cancelled like a PDF job. */
+export interface PageImagesJobStarted {
+  job_id: string;
+  /** Pages to render — the progress bar's denominator. */
+  total: number;
+  /** Each page's file name, in the PDF's page order. */
+  files: string[];
+}
+
 export interface PdfPreview {
   units: number;
   // Decklist entries with no generated image at all, or a DFC entry

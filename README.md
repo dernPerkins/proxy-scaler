@@ -12,7 +12,7 @@ Fetch Magic: The Gathering card images from [Scryfall](https://scryfall.com), up
 
 1. Import a decklist with the format "1 Example Card (set) 123" (on Archidekt and Moxfield, adjust their Export Options to include the set and collector number).
 2. Click "Generate upscaled images" and wait till all the tasks are complete.
-3. Click the PDF tab, select your Page Size, click "Generate & Download PDF".
+3. Click the Print tab, select your Page Size, click "Generate PDF" (its ▾ makes the pages as JPG or PNG images instead).
 **And you're done!**
 
 ## Gallery
@@ -248,7 +248,7 @@ has): the result is used for every project that prints with that back,
 and the PDF and ZIP tabs' preferred model and DPI apply to it like any
 card. Needs a 0.4.0 or newer server.
 
-Turn **Print card backs** on from the PDF tab and every sheet is followed
+Turn **Print card backs** on from the Print tab and every sheet is followed
 by its reverse, mirrored so the backs land on the right cards once the
 paper turns over. Things worth knowing:
 

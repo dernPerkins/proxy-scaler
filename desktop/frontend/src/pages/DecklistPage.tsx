@@ -1619,6 +1619,7 @@ export default function DecklistPage() {
             </button>
             <SplitButton
               primary
+              menuLabel="More upscale options"
               label={SCOPE_LABELS.originals}
               onClick={() => deckImages.upscale.mutate({ cards, scope: "originals" })}
               options={(["customs", "mpc", "all"] as const).map((scope) => ({

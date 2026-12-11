@@ -4229,6 +4229,10 @@ html.modal-open body.has-grid-zoom .toast-stack {
 .split-menu {
   min-width: 190px;
 }
+.split-menu-up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
 .split-menu button {
   font-size: 13px;
   padding: 6px 10px;

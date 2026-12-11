@@ -3,6 +3,7 @@ import { waitForServerReady } from "./config";
 import {
   invokeCancelDownload,
   invokeDownloadToPath,
+  invokePickFolder,
   invokePickSavePath,
   isTauri,
   listenDownloadProgress,
@@ -27,7 +28,14 @@ import {
 // transfer is byte progress pushed from Rust. Both feed one bar.
 export type DownloadPhase =
   | { kind: "preparing" }
-  | { kind: "rendering"; label: string; completed: number; total: number }
+  | {
+      kind: "rendering";
+      label: string;
+      completed: number;
+      total: number;
+      /** What is being counted; "Card image" unless said otherwise. */
+      unit?: string;
+    }
   | { kind: "transferring"; downloaded: number; total: number | null };
 
 export interface DownloadStatus {
@@ -206,6 +214,111 @@ export async function runDownload(
     if (!saved) throw new DownloadCanceled();
   } finally {
     unlisten?.();
+    downloadStatus = null;
+    notify();
+  }
+}
+
+/** One file of a multi-file export: where to fetch it, and its name in
+ *  the chosen folder. */
+export interface FolderDownloadFile {
+  url: string;
+  filename: string;
+}
+
+/** `filename` inside `folder`, with the separator the folder's own path
+ *  uses — it comes from the native dialog, so it is Windows-shaped on
+ *  Windows. */
+function joinPath(folder: string, filename: string): string {
+  const separator = folder.includes("\\") && !folder.includes("/") ? "\\" : "/";
+  return folder.endsWith(separator) ? folder + filename : folder + separator + filename;
+}
+
+/**
+ * runDownload for an export that is several files: ask for a folder, run
+ * `prepare` (the server-side render, reporting its own progress), then
+ * save each file it returns into that folder under its own name. Same
+ * single-flight lock and progress modal; the folder is asked for first for
+ * the same reason the save location is.
+ *
+ * A file already in the folder under the same name is replaced without
+ * asking — a folder dialog has no overwrite prompt, and re-exporting a
+ * deck into the folder it was exported to before is the ordinary case.
+ * `label` names the export in the modal until the folder is known.
+ *
+ * `finished` runs once the files are saved or the attempt is abandoned
+ * (only after `prepare` resolved), for telling the server it can drop
+ * them. Throws DownloadCanceled if the user aborts; resolves normally
+ * when they dismiss the folder dialog.
+ */
+export async function runFolderDownload(
+  label: string,
+  prepare: () => Promise<FolderDownloadFile[]>,
+  finished?: () => void,
+): Promise<void> {
+  if (downloadStatus) {
+    throw new Error(
+      `A download (${downloadStatus.filename}) is already in progress — wait for it to finish.`,
+    );
+  }
+  downloadStatus = { filename: label, phase: { kind: "preparing" } };
+  notify();
+
+  let prepared = false;
+  try {
+    await waitForServerReady();
+
+    let folder: string | null = null;
+    if (isTauri()) {
+      folder = await invokePickFolder();
+      if (folder == null) return; // dismissed the folder dialog — not an error
+      setDownloadFilename(basename(folder.replace(/[\\/]+$/, "")) || folder);
+    }
+
+    const files = await prepare();
+    prepared = true;
+
+    let canceled = false;
+    let activeId: string | null = null;
+    setDownloadCancel(() => {
+      canceled = true;
+      if (activeId != null) void invokeCancelDownload(activeId);
+    });
+    for (const [index, file] of files.entries()) {
+      if (canceled) throw new DownloadCanceled();
+      setDownloadPhase({
+        kind: "rendering",
+        label: "Saving…",
+        unit: "File",
+        completed: index,
+        total: files.length,
+      });
+      if (folder == null) {
+        // Plain browser (`npm run dev`): no folder to write into, so each
+        // file goes through the browser's own downloads.
+        await downloadViaBrowser({ url: file.url }, file.filename);
+        continue;
+      }
+      activeId = `dl-${++nextDownloadId}`;
+      let saved: boolean;
+      try {
+        saved = await invokeDownloadToPath({
+          url: file.url,
+          path: joinPath(folder, file.filename),
+          downloadId: activeId,
+        });
+      } catch (err) {
+        // Say which file, and that the earlier ones are there: a full
+        // disk or a read-only folder stops partway.
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Couldn't save ${file.filename} (${index} of ${files.length} saved): ${reason}`,
+        );
+      }
+      if (!saved) throw new DownloadCanceled();
+    }
+  } finally {
+    if (prepared) finished?.();
     downloadStatus = null;
     notify();
   }

@@ -97,6 +97,15 @@ export async function invokePickSavePath(suggestedName: string): Promise<string 
   return window.__TAURI__.core.invoke<string | null>("pick_save_path", { suggestedName });
 }
 
+// Native "choose a folder" dialog, for an export that is several files
+// (the Print tab's page images). Returns null if the user canceled.
+export async function invokePickFolder(): Promise<string | null> {
+  if (!window.__TAURI__) {
+    throw new Error("Not running inside Tauri");
+  }
+  return window.__TAURI__.core.invoke<string | null>("pick_folder");
+}
+
 /** Opens a local generation directory in the OS file manager, creating it
  *  first if needed (see main.rs::open_directory). Local absolute paths
  *  only — anything else is rejected Rust-side; remote directories go

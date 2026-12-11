@@ -9,6 +9,7 @@ from fpdf import FPDF
 from PIL import Image
 
 from proxy_scaler.decklist import DeckEntry
+from proxy_scaler import pdf_layout
 from proxy_scaler.dpi import target_pixels
 from proxy_scaler.pdf_layout import (
     _bled_pixels,
@@ -35,6 +36,9 @@ from proxy_scaler.pdf_layout import (
     fit_cover,
     mirror_page_index,
     render_back_image,
+    render_page_images,
+    page_image_memory_estimate,
+    page_sides,
     _bled_card,
     _corner_inset_px,
     _inset_px,
@@ -3029,3 +3033,190 @@ def test_match_quantities_reports_the_entries_behind_missing() -> None:
     # on): every matched entry is named once, however many faces it has.
     assert len(missing_at_dpi) == 4
     assert sorted(at_dpi_entries) == [0, 2, 3]
+
+
+# --- Page images -------------------------------------------------------
+
+
+def _page_image_face(tmp_path, color=(10, 20, 30, 255)) -> FaceResult:
+    out_path = tmp_path / f"card-{'-'.join(map(str, color))}.png"
+    Image.new("RGBA", (100, 140), color).save(out_path, format="PNG")
+    return FaceResult(
+        out_path=out_path,
+        original_path=out_path,
+        scryfall_id="abc",
+        face_index=None,
+        face_name="Test Card",
+        card_name="Test Card",
+        set_code="tst",
+        collector_number="1",
+        png_url="",
+        dpi=100,
+    )
+
+
+def test_render_page_images_is_the_sheet_at_export_dpi(tmp_path) -> None:
+    """One image per page, the page's own size at the export DPI, with the
+    card where the layout puts it and white paper everywhere else."""
+    face = _page_image_face(tmp_path)
+    layout = resolve_page_layout(page_w_mm=210, page_h_mm=297, cols=3, rows=3)
+    pages = paginate([_slot(face)] * 10, layout.cards_per_page)
+
+    images = list(
+        render_page_images(pages, layout=layout, export_dpi=100, guides=_no_guides())
+    )
+
+    assert [is_back for is_back, _ in images] == [False, False]
+    px_per_mm = 100 / 25.4
+    for _, image in images:
+        assert image.mode == "RGB"
+        assert image.size == (round(210 * px_per_mm), round(297 * px_per_mm))
+    first = images[0][1]
+    centre = (
+        round((layout.margin_x_mm + layout.bled_card_w_mm / 2) * px_per_mm),
+        round((layout.margin_y_mm + layout.bled_card_h_mm / 2) * px_per_mm),
+    )
+    assert first.getpixel(centre) == (10, 20, 30)
+    assert first.getpixel((2, 2)) == (255, 255, 255)
+    # Page 2 holds one card: its second cell is paper.
+    second = images[1][1]
+    assert second.getpixel(centre) == (10, 20, 30)
+    next_cell = (centre[0] + round(layout.cell_w_mm * px_per_mm), centre[1])
+    assert second.getpixel(next_cell) == (255, 255, 255)
+
+
+def test_render_page_images_draws_the_guides(tmp_path) -> None:
+    """Guides come from the PDF's own drawing code: a Page Guide runs from
+    the page edge to the grid along the first card's trim line, in its
+    color, and is gone when Page Guides are hidden."""
+    face = _page_image_face(tmp_path)
+    layout = resolve_page_layout(
+        page_w_mm=210,
+        page_h_mm=297,
+        cols=3,
+        rows=3,
+        guides=GuideStyle(page_guide_color=(255, 0, 0)),
+    )
+    pages = paginate([_slot(face)], layout.cards_per_page)
+    px_per_mm = 300 / 25.4
+    # Just left of the first card's left trim edge, halfway down the top
+    # margin: on the Page Guide's stroke (it is nudged outward by half its
+    # width), clear of every Card Guide.
+    probe = (
+        round((layout.margin_x_mm + layout.bleed_mm) * px_per_mm) - 1,
+        round(layout.margin_y_mm / 2 * px_per_mm),
+    )
+
+    [(_, shown)] = render_page_images(pages, layout=layout, export_dpi=300)
+    [(_, hidden)] = render_page_images(
+        pages, layout=layout, export_dpi=300, guides=_no_guides()
+    )
+
+    assert shown.getpixel(probe) == (255, 0, 0)
+    assert hidden.getpixel(probe) == (255, 255, 255)
+
+
+def test_render_page_images_orders_and_marks_back_pages(tmp_path) -> None:
+    """Back Pages follow the PDF's page order, and a card's back lands in
+    the mirrored column."""
+    face = _page_image_face(tmp_path)
+    back_path = tmp_path / "back.png"
+    Image.new("RGB", (100, 140), (200, 0, 0)).save(back_path)
+    layout = resolve_page_layout(page_w_mm=210, page_h_mm=297, cols=3, rows=3)
+    pages = paginate([_slot(face)] * 10, layout.cards_per_page)
+    kwargs = dict(
+        layout=layout,
+        export_dpi=100,
+        guides=_no_guides(),
+        back_printing=True,
+        back_images={"h": BackSource(back_path)},
+        default_back_hash="h",
+    )
+
+    duplex = list(render_page_images(pages, **kwargs))
+    stacked = list(
+        render_page_images(pages, page_order=PageOrder.FRONTS_THEN_BACKS, **kwargs)
+    )
+
+    assert [is_back for is_back, _ in duplex] == [False, True, False, True]
+    assert [is_back for is_back, _ in stacked] == [False, False, True, True]
+    px_per_mm = 100 / 25.4
+    y = round((layout.margin_y_mm + layout.bled_card_h_mm / 2) * px_per_mm)
+    xs = [
+        round((layout.margin_x_mm + col * layout.cell_w_mm + layout.bled_card_w_mm / 2) * px_per_mm)
+        for col in range(3)
+    ]
+    # Sheet 2 has one card, in column 0; long-edge flip puts its back in
+    # column 2.
+    last_back = duplex[3][1]
+    assert last_back.getpixel((xs[2], y)) == (200, 0, 0)
+    assert last_back.getpixel((xs[0], y)) == (255, 255, 255)
+
+
+def test_render_page_images_checkpoint_can_abort(tmp_path) -> None:
+    face = _page_image_face(tmp_path)
+    layout = resolve_page_layout(page_w_mm=210, page_h_mm=297, cols=3, rows=3)
+    pages = paginate([_slot(face)], layout.cards_per_page)
+
+    class Stop(Exception):
+        pass
+
+    def checkpoint() -> None:
+        raise Stop()
+
+    with pytest.raises(Stop):
+        list(render_page_images(pages, layout=layout, export_dpi=100, checkpoint=checkpoint))
+
+
+def test_render_page_images_cache_is_bounded(tmp_path, monkeypatch) -> None:
+    """With no room to keep anything but the latest image, alternating
+    cards still render correctly — eviction costs time, never pixels."""
+    monkeypatch.setattr(pdf_layout, "_PAGE_IMAGE_CACHE_BYTES", 1)
+    a = _page_image_face(tmp_path, (10, 20, 30, 255))
+    b = _page_image_face(tmp_path, (40, 50, 60, 255))
+    layout = resolve_page_layout(page_w_mm=210, page_h_mm=297, cols=3, rows=3)
+    pages = paginate([_slot(a), _slot(b), _slot(a)], layout.cards_per_page)
+
+    [(_, image)] = render_page_images(pages, layout=layout, export_dpi=100, guides=_no_guides())
+
+    px_per_mm = 100 / 25.4
+    y = round((layout.margin_y_mm + layout.bled_card_h_mm / 2) * px_per_mm)
+    colors = [
+        image.getpixel(
+            (round((layout.margin_x_mm + c * layout.cell_w_mm + layout.bled_card_w_mm / 2) * px_per_mm), y)
+        )
+        for c in range(3)
+    ]
+    assert colors == [(10, 20, 30), (40, 50, 60), (10, 20, 30)]
+
+
+def test_page_sides_follow_the_pdfs_page_order() -> None:
+    assert page_sides(2, back_printing=False, page_order=PageOrder.DUPLEX) == [False, False]
+    assert page_sides(2, back_printing=True, page_order=PageOrder.DUPLEX) == [
+        False, True, False, True,
+    ]
+    assert page_sides(2, back_printing=True, page_order=PageOrder.FRONTS_THEN_BACKS) == [
+        False, False, True, True,
+    ]
+
+
+def test_page_image_memory_estimate_follows_page_and_source_size(tmp_path) -> None:
+    """The estimate grows with the page, and with the largest SOURCE
+    image: a card is flattened at its native size before any resize."""
+    face = _page_image_face(tmp_path)  # a 100 DPI source
+    a4 = resolve_page_layout(page_w_mm=210, page_h_mm=297, cols=3, rows=3)
+    a3 = resolve_page_layout(page_w_mm=297, page_h_mm=420, cols=4, rows=4)
+    pages = paginate([_slot(face)], a4.cards_per_page)
+
+    at_300 = page_image_memory_estimate(pages, layout=a4, export_dpi=300)
+    at_1200 = page_image_memory_estimate(pages, layout=a4, export_dpi=1200)
+    assert at_1200 > 4 * at_300
+    # The page alone is a floor.
+    assert at_1200 > 9921 * 14031 * 3
+    assert page_image_memory_estimate(pages, layout=a3, export_dpi=1200) > at_1200
+
+    import dataclasses
+
+    big_source = dataclasses.replace(face, dpi=1200)
+    big_pages = paginate([_slot(big_source)], a4.cards_per_page)
+    assert page_image_memory_estimate(big_pages, layout=a4, export_dpi=300) > 2 * at_300

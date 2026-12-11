@@ -1,15 +1,23 @@
 from __future__ import annotations
 
 import base64
+import errno
 import io
+import os
 import re
+import shutil
+import tempfile
 import threading
+import time
 import zipfile
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import IO
 
 from fastapi import APIRouter, HTTPException, Response
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 from PIL import Image
 
 from proxy_scaler import db
@@ -21,6 +29,9 @@ from proxy_scaler.api.schemas import (
     CutterIn,
     GuideCornersIn,
     GuideLineIn,
+    PageImageFormatIn,
+    PdfPageImagesIn,
+    PdfPageImagesJobOut,
     RectOut,
     PdfJobOut,
     PdfJobStatusOut,
@@ -30,7 +41,7 @@ from proxy_scaler.api.schemas import (
     PdfPreviewOut,
 )
 from proxy_scaler.decklist import DeckEntry
-from proxy_scaler import pdf_jobs
+from proxy_scaler import host_memory, pdf_jobs
 from proxy_scaler.pdf_jobs import PdfRenderCanceled
 from proxy_scaler import backs
 from proxy_scaler.cut_file import build_cut_file_svg
@@ -52,6 +63,11 @@ from proxy_scaler.pdf_layout import (
     PageOrder,
     PrintSlot,
     Rect,
+    _JPEG_QUALITY,
+    page_image_memory_estimate,
+    page_image_pixels,
+    page_sides,
+    render_page_images,
     RegistrationMarks,
     ReverseFill,
     _describe_face,
@@ -795,6 +811,24 @@ def cut_file(body: PdfLayoutIn) -> Response:
 # runs on its own thread and the client polls (completed, total).
 
 
+def _render_failure(exc: Exception, *, export_dpi: int) -> str:
+    """What a failed render tells the user. The two failures a big render
+    actually meets get words of their own: a MemoryError's str() is empty
+    (MemoryError is an Exception, so the job threads do catch it), and
+    "[Errno 28]" names no remedy."""
+    if isinstance(exc, MemoryError):
+        return (
+            f"The generation server ran out of memory rendering at {export_dpi} DPI. "
+            "Try a lower Export DPI, or close other programs on that machine."
+        )
+    if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+        return (
+            "The generation server ran out of disk space while rendering. "
+            "Free some space on that machine, or try a lower Export DPI."
+        )
+    return str(exc) or type(exc).__name__
+
+
 def _run_render(job_id: str, *, prepared: PreparedRender, body: PdfLayoutIn) -> None:
     """Render thread body. Owns the job's terminal state: every exit path
     (success, cancel, failure) marks the job, or the client would poll a
@@ -817,7 +851,7 @@ def _run_render(job_id: str, *, prepared: PreparedRender, body: PdfLayoutIn) -> 
     except PdfRenderCanceled:
         pdf_jobs.mark_canceled(job_id)
     except Exception as exc:  # noqa: BLE001 — must reach the client as a status
-        pdf_jobs.fail(job_id, str(exc))
+        pdf_jobs.fail(job_id, _render_failure(exc, export_dpi=body.export_dpi))
 
 
 @router.post("/jobs", response_model=PdfJobOut, status_code=202)
@@ -897,3 +931,288 @@ def pdf_job_result(job_id: str) -> Response:
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+# --- Page-image jobs -------------------------------------------------------
+#
+# The same sheets, one JPG or PNG per page — for a print path that takes
+# images rather than a PDF. Same registry and the same status/cancel routes
+# as the PDF jobs above (a job id is a job id); only starting one and
+# collecting its result differ. Progress counts pages, not unique card
+# images: a page image is built from pixels rather than cached JPEG bytes,
+# so the per-image cache is bounded (see render_page_images) and "unique
+# images done" would no longer be a count that only goes up once per image.
+
+# Measured on an A4 sheet at 1200 DPI (140MP): level 1 writes ~300MB in
+# 2.4s, level 3 ~200MB in 3.7s, and level 6 the same size as 3 for a little
+# longer. A third off every file — which then has to be written again at
+# its destination, over the network for a remote server — is worth a second
+# a page; past 3 there is nothing left to buy.
+_PAGE_PNG_COMPRESS_LEVEL = 3
+
+# libjpeg's largest image side.
+_JPEG_MAX_SIDE_PX = 65500
+
+# Scratch directories a killed server left behind are removed once they
+# are this old — far past pdf_jobs' own TTL, so nothing live is that age.
+_STALE_SCRATCH_SECONDS = 6 * 60 * 60
+_SCRATCH_PREFIX = "proxy-scaler-pages-"
+
+
+def _sweep_stale_scratch() -> None:
+    """Remove page-image scratch directories no job can still own. Every
+    exit of _run_page_images cleans up after itself; this is for the one
+    that can't — the process dying mid-render (an out-of-memory kill is
+    the likely cause, and it would otherwise leave gigabytes behind each
+    time). Age, not the registry, decides: another server process on this
+    machine has jobs this one cannot see."""
+    cutoff = time.time() - _STALE_SCRATCH_SECONDS
+    try:
+        candidates = list(Path(tempfile.gettempdir()).glob(f"{_SCRATCH_PREFIX}*"))
+    except OSError:
+        return
+    for path in candidates:
+        try:
+            if path.is_dir() and path.stat().st_mtime < cutoff:
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def _guard_page_images(prepared: PreparedRender, body: PdfPageImagesIn) -> None:
+    """Refuse a page-image render that cannot finish, before it starts.
+
+    Memory is the one that matters: the whole page is held as pixels (an
+    A4 sheet at 1200 DPI is ~420MB, A3 twice that), and running out is
+    rarely a catchable error — the machine swaps to a crawl or the kernel
+    kills the server, which then reports nothing at all. See host_memory
+    for what "available" means per OS; unknown skips the check."""
+    width, height = page_image_pixels(prepared.layout, body.export_dpi)
+    if body.image_format is PageImageFormatIn.JPG and max(width, height) > _JPEG_MAX_SIDE_PX:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"This page is {width}×{height} pixels at {body.export_dpi} DPI, more than "
+                "a JPG can hold. Use PNG, or a lower Export DPI."
+            ),
+        )
+    needed = page_image_memory_estimate(
+        prepared.pages, layout=prepared.layout, export_dpi=body.export_dpi
+    )
+    available = host_memory.available_bytes()
+    if available is not None and needed > available:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Rendering these pages as images at {body.export_dpi} DPI needs about "
+                f"{needed / 1e9:.1f} GB of memory, and the generation server has "
+                f"{available / 1e9:.1f} GB to give. Pick a lower Export DPI, or generate "
+                "the PDF instead."
+            ),
+        )
+
+
+def page_image_names(
+    stem: str, sides: list[bool], *, back_printing: bool, image_format: PageImageFormatIn
+) -> list[str]:
+    """`<deck>-page-01.jpg`, numbered in the PDF's page order so a sorted
+    folder reads like the PDF. With back printing on each name also says
+    which side it is (`-front` / `-back`), since nothing else would."""
+    digits = max(2, len(str(len(sides))))
+    return [
+        f"{stem}-page-{number:0{digits}d}"
+        f"{('-back' if is_back else '-front') if back_printing else ''}"
+        f".{image_format.value}"
+        for number, is_back in enumerate(sides, start=1)
+    ]
+
+
+def _save_page_image(
+    image: Image.Image, image_format: PageImageFormatIn, dest: Path | IO[bytes], *, dpi: int
+) -> None:
+    """The DPI is written into the file: it is what makes the image open
+    at the sheet's true size, where a print dialog would otherwise guess."""
+    if image_format is PageImageFormatIn.JPG:
+        # 4:4:4, not libjpeg's default 4:2:0: here the guides are pixels
+        # too, and halving the chroma smears a thin green or red line into
+        # the paper around it. ~25% larger for it.
+        image.save(
+            dest, format="JPEG", quality=_JPEG_QUALITY, subsampling=0, dpi=(dpi, dpi)
+        )
+    else:
+        image.save(
+            dest, format="PNG", compress_level=_PAGE_PNG_COMPRESS_LEVEL, dpi=(dpi, dpi)
+        )
+
+
+def _run_page_images(
+    job_id: str, *, prepared: PreparedRender, body: PdfPageImagesIn, names: list[str]
+) -> None:
+    """Render thread body for a page-image job. Like _run_render it owns
+    the job's terminal state — and here its files too: every exit that
+    doesn't hand them to the registry deletes them."""
+
+    def checkpoint() -> None:
+        if pdf_jobs.is_cancel_requested(job_id):
+            raise PdfRenderCanceled()
+
+    archive_path: Path | None = None
+    scratch: Path | None = None
+
+    def cleanup() -> None:
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
+        if archive_path is not None:
+            try:
+                os.unlink(archive_path)
+            except OSError:
+                pass
+
+    try:
+        # Inside the try: a full or unwritable temp directory has to end
+        # the job as a failure, not leave it "rendering" forever.
+        archive: zipfile.ZipFile | None = None
+        if not body.archive:
+            scratch = Path(tempfile.mkdtemp(prefix=_SCRATCH_PREFIX))
+        else:
+            tmp = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
+            tmp.close()
+            archive_path = Path(tmp.name)
+            # Stored, not deflated: JPG and PNG are already compressed.
+            archive = zipfile.ZipFile(archive_path, "w", zipfile.ZIP_STORED, allowZip64=True)
+        try:
+            kwargs = _render_kwargs(body, prepared)
+            pages = render_page_images(
+                prepared.pages,
+                layout=prepared.layout,
+                export_dpi=body.export_dpi,
+                checkpoint=checkpoint,
+                **kwargs,
+            )
+            for done, (name, (_is_back, image)) in enumerate(zip(names, pages), start=1):
+                if archive is not None:
+                    # Encoded straight into the archive: a page is hundreds
+                    # of MB as a PNG, and a file of its own first would be
+                    # that much disk written twice.
+                    with archive.open(name, "w", force_zip64=True) as member:
+                        _save_page_image(
+                            image, body.image_format, member, dpi=body.export_dpi
+                        )
+                else:
+                    assert scratch is not None
+                    _save_page_image(
+                        image, body.image_format, scratch / name, dpi=body.export_dpi
+                    )
+                image.close()
+                checkpoint()
+                pdf_jobs.set_progress(job_id, done)
+        finally:
+            if archive is not None:
+                archive.close()
+        result = archive_path if archive_path is not None else scratch
+        assert result is not None
+        handed_over = pdf_jobs.finish_file(job_id, result)
+        if not handed_over:  # evicted while rendering — nobody will collect it
+            cleanup()
+    except PdfRenderCanceled:
+        cleanup()
+        pdf_jobs.mark_canceled(job_id)
+    except Exception as exc:  # noqa: BLE001 — must reach the client as a status
+        cleanup()
+        pdf_jobs.fail(job_id, _render_failure(exc, export_dpi=body.export_dpi))
+
+
+@router.post("/images/jobs", response_model=PdfPageImagesJobOut, status_code=202)
+def start_page_images_job(body: PdfPageImagesIn) -> PdfPageImagesJobOut:
+    """Start rendering the sheet as page images. Validation lands here, as
+    for a PDF job (see start_pdf_job). Poll and cancel it through the PDF
+    job routes — GET /api/pdf/jobs/{id}, POST /api/pdf/jobs/{id}/cancel."""
+    prepared = _prepare(body)
+    _guard_printable(prepared)
+    if pdf_jobs.active_count() > 0:
+        raise HTTPException(
+            status_code=409,
+            detail="Another render is already running — wait for it to finish.",
+        )
+    # After the single-flight check: memory another render is holding
+    # would otherwise be counted against this one.
+    _guard_page_images(prepared, body)
+    _sweep_stale_scratch()
+    stem = _slugify(body.project_name or _default_pdf_basename())
+    sides = page_sides(
+        len(prepared.pages),
+        back_printing=body.back_printing,
+        page_order=PageOrder(body.page_order.value),
+    )
+    names = page_image_names(
+        stem, sides, back_printing=body.back_printing, image_format=body.image_format
+    )
+    job = pdf_jobs.create_job(
+        filename=f"{stem}.zip", total=len(names), files=() if body.archive else tuple(names)
+    )
+    threading.Thread(
+        target=_run_page_images,
+        args=(job.id,),
+        kwargs={"prepared": prepared, "body": body, "names": names},
+        daemon=True,
+    ).start()
+    return PdfPageImagesJobOut(job_id=job.id, total=job.total, files=names)
+
+
+def _finished_page_images_job(job_id: str) -> pdf_jobs.PdfJob:
+    job = pdf_jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Unknown or expired page-image job.")
+    if job.status != pdf_jobs.DONE:
+        raise HTTPException(
+            status_code=409, detail=f"Page images are not ready (status: {job.status})."
+        )
+    return job
+
+
+@router.get("/images/jobs/{job_id}/result")
+def page_images_job_result(job_id: str) -> FileResponse:
+    """An archived job's ZIP, evicting the job as it goes — a plain GET so
+    Rust can stream it to disk, like the PDF's result."""
+    job = _finished_page_images_job(job_id)
+    if job.files:
+        raise HTTPException(
+            status_code=409, detail="This job was not archived — fetch its pages instead."
+        )
+    result = pdf_jobs.pop_result_file(job_id)
+    if result is None:  # raced another fetch between the check and the pop
+        raise HTTPException(status_code=404, detail="Unknown or expired page-image job.")
+    filename, path = result
+    return FileResponse(
+        path,
+        media_type="application/zip",
+        filename=filename,
+        background=BackgroundTask(os.unlink, path),
+    )
+
+
+@router.get("/images/jobs/{job_id}/pages/{index}")
+def page_images_job_page(job_id: str, index: int) -> FileResponse:
+    """One page of an un-archived job, by its index into the `files` the
+    start route returned. Leaves the job in place: the client fetches every
+    page, then DELETEs the job."""
+    job = _finished_page_images_job(job_id)
+    if job.path is None or not 0 <= index < len(job.files):
+        raise HTTPException(status_code=404, detail="No such page.")
+    name = job.files[index]
+    return FileResponse(
+        job.path / name,
+        media_type="image/jpeg" if name.endswith(".jpg") else "image/png",
+        filename=name,
+    )
+
+
+@router.delete("/images/jobs/{job_id}", status_code=204)
+def discard_page_images_job(job_id: str) -> Response:
+    """Drop a finished job and its files once the client has them. A job
+    nobody discards is swept after pdf_jobs' TTL."""
+    if not pdf_jobs.discard(job_id):
+        raise HTTPException(
+            status_code=404, detail="Unknown, expired or still-rendering page-image job."
+        )
+    return Response(status_code=204)

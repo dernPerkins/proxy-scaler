@@ -15,7 +15,7 @@
 // DPI/model as the cards.
 //
 // Where back printing is configured — the toggle, flip edge, page order,
-// offsets, guides — is the PDF tab, because all of those change the sheet
+// offsets, guides — is the Print tab, because all of those change the sheet
 // rather than the image. This tab owns the image and nothing else.
 //
 // The magnifier on a tile opens the shared full-image viewer
@@ -451,7 +451,7 @@ export default function BacksPage() {
 
   // The Rust delete nulls this project's pointer in the database, but this
   // session's in-memory settings still hold the old id — clear it here so
-  // the PDF tab doesn't keep reporting a back that no longer exists.
+  // the Print tab doesn't keep reporting a back that no longer exists.
   useEffect(() => {
     if (settings.back_image_id != null && libraryQuery.isSuccess && selected == null) {
       setSettings((s) => ({ ...s, back_image_id: null }));
@@ -595,7 +595,7 @@ export default function BacksPage() {
         <h2>Backs</h2>
         <p className="hint" style={{ marginTop: 8 }}>
           Art printed on the reverse of your cards. Your library is shared across every
-          project on this machine; turn back printing on from the PDF tab.
+          project on this machine; turn back printing on from the Print tab.
         </p>
 
         {backs.length === 0 ? (

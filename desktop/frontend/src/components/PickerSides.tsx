@@ -589,7 +589,7 @@ function BacksGrid(props: {
       {transformOnBack && (
         <p className="hint">
           This card's back face prints on its back. Another back is kept, and prints once back
-          faces print as their own cards (PDF tab).
+          faces print as their own cards (Print tab).
         </p>
       )}
       {error && <p className="hint">{error}</p>}

@@ -458,6 +458,23 @@ async fn pick_save_path(app: AppHandle, suggested_name: String) -> Result<Option
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
+/// Native "choose a folder" dialog, returning the chosen directory (None =
+/// canceled) — for an export that is several files, which the frontend
+/// then writes into it one download_to_path at a time. On the blocking
+/// pool for the same reason as pick_save_path.
+#[tauri::command]
+async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
+    let chosen =
+        tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+            .await
+            .map_err(|e| e.to_string())?;
+    let Some(folder) = chosen else {
+        return Ok(None);
+    };
+    let path = folder.into_path().map_err(|e| e.to_string())?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
 /// Opens a local generation directory in the OS file manager. Absolute
 /// paths only — the webview can't use this to launch arbitrary
 /// `http:`/`file:` targets. Remote directories go through
@@ -897,6 +914,7 @@ fn main() {
             debug_log::open_log_folder,
             debug_log::debug_log_frontend,
             pick_save_path,
+            pick_folder,
             open_directory,
             open_remote_terminal,
             download_to_path,

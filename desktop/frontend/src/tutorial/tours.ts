@@ -198,7 +198,7 @@ export const TOURS: Record<TourId, Tour> = {
       {
         target: "card-variants",
         title: "Versions",
-        body: "Every model and DPI you've generated for this card shows up here with its status. Keep what you like. The PDF tab picks which version to print.",
+        body: "Every model and DPI you've generated for this card shows up here with its status. Keep what you like. The Print tab picks which version to print.",
         placement: "bottom",
       },
       {
@@ -369,7 +369,7 @@ export const TOURS: Record<TourId, Tour> = {
       {
         target: "tutorial-button",
         title: "Next step: pick a back",
-        body: "Click a back to use it for this project, and we'll show you its settings. Turn on back printing from the PDF tab.",
+        body: "Click a back to use it for this project, and we'll show you its settings. Turn on back printing from the Print tab.",
         placement: "bottom",
       },
     ],
@@ -458,7 +458,7 @@ export const TOURS: Record<TourId, Tour> = {
       {
         target: "pdf-download",
         title: "Make the PDF",
-        body: "Builds and saves the PDF. Once your cards are generated, a preview of page 1 appears above, and we'll point out what to check there.",
+        body: "Builds and saves the PDF. Its ▾ makes the same pages as JPG or PNG images instead, saved into a folder or a ZIP. Once your cards are generated, a preview of page 1 appears above, and we'll point out what to check there.",
         placement: "top",
       },
     ],
@@ -498,19 +498,19 @@ export const TOURS: Record<TourId, Tour> = {
       {
         target: "export-presets",
         title: "Presets",
-        body: "Use the gear to save your usual format and bleed as a preset. These are separate from the PDF tab's presets, and your first one becomes the starting point for new projects.",
+        body: "Use the gear to save your usual format and bleed as a preset. These are separate from the Print tab's presets, and your first one becomes the starting point for new projects.",
         placement: "right",
       },
       {
         target: "export-source",
         title: "Source images",
-        body: "Chooses which of your generated versions to export. These are the same settings the PDF tab uses.",
+        body: "Chooses which of your generated versions to export. These are the same settings the Print tab uses.",
         placement: "right",
       },
       {
         target: "export-backs",
         title: "Back export",
-        body: "The same back rules as the PDF tab, kept separately for the ZIP: what single-faced cards get on their back, and whether a double-faced card is one front/back pair or two cards. Each card's own back from the Decklist tab is honoured either way.",
+        body: "The same back rules as the Print tab, kept separately for the ZIP: what single-faced cards get on their back, and whether a double-faced card is one front/back pair or two cards. Each card's own back from the Decklist tab is honoured either way.",
         placement: "right",
       },
       {

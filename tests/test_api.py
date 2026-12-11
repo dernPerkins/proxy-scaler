@@ -14,6 +14,7 @@ import base64
 import io
 import os
 import time
+import zipfile
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
@@ -3195,3 +3196,212 @@ def test_pdf_preview_page_accepts_copy_order(client: TestClient, tmp_path: Path)
     )
     assert stale.status_code == 200
     assert len(stale.json()["slots"]) == 2
+
+
+# --- Page-image jobs -------------------------------------------------------
+
+
+def _page_images_body(**overrides) -> dict:
+    # A small export DPI: the page is rendered whole, and 800 DPI A4 is
+    # 60MP of pixels per test.
+    return _pdf_layout_body(**{"project_name": "Deck", "export_dpi": 100, **overrides})
+
+
+def test_page_images_job_archives_one_image_per_page(client: TestClient, tmp_path: Path) -> None:
+    """The ZIP route: start, poll through the PDF job routes, fetch one
+    archive holding a named image per page."""
+    pdf_jobs._reset_for_tests()
+    _write_gallery_item(tmp_path, os.environ["PROXY_SCALER_DB_PATH"], "tag-a")
+
+    resp = client.post("/api/pdf/images/jobs", json=_page_images_body(image_format="png"))
+    assert resp.status_code == 202
+    started = resp.json()
+    assert started["total"] == 1
+    assert started["files"] == ["Deck-page-01.png"]
+
+    final = _await_pdf_job(client, started["job_id"])
+    assert final["status"] == "done", final
+    assert final["completed"] == final["total"] == 1
+
+    # An archived job has no pages to fetch one by one.
+    assert client.get(f"/api/pdf/images/jobs/{started['job_id']}/pages/0").status_code == 404
+
+    resp = client.get(f"/api/pdf/images/jobs/{started['job_id']}/result")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/zip"
+    assert "Deck.zip" in resp.headers["content-disposition"]
+    with zipfile.ZipFile(io.BytesIO(resp.content)) as archive:
+        assert archive.namelist() == ["Deck-page-01.png"]
+        with Image.open(io.BytesIO(archive.read("Deck-page-01.png"))) as page:
+            assert page.format == "PNG"
+            # A4 at 100 DPI, and the file says so.
+            assert page.size == (round(210 / 25.4 * 100), round(297 / 25.4 * 100))
+            assert round(page.info["dpi"][0]) == 100
+
+    # Evicted on fetch.
+    assert client.get(f"/api/pdf/jobs/{started['job_id']}").status_code == 404
+
+
+def test_page_images_job_serves_pages_until_discarded(client: TestClient, tmp_path: Path) -> None:
+    """The folder route: the pages stay on the server to be fetched one at
+    a time, and go when the client says it has them."""
+    pdf_jobs._reset_for_tests()
+    _write_gallery_item(tmp_path, os.environ["PROXY_SCALER_DB_PATH"], "tag-a")
+
+    resp = client.post("/api/pdf/images/jobs", json=_page_images_body(archive=False))
+    assert resp.status_code == 202
+    started = resp.json()
+    job_id = started["job_id"]
+    assert started["files"] == ["Deck-page-01.jpg"]
+    assert _await_pdf_job(client, job_id)["status"] == "done"
+
+    # Not an archive.
+    assert client.get(f"/api/pdf/images/jobs/{job_id}/result").status_code == 409
+
+    for _ in range(2):  # fetching does not evict
+        resp = client.get(f"/api/pdf/images/jobs/{job_id}/pages/0")
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "image/jpeg"
+        assert "Deck-page-01.jpg" in resp.headers["content-disposition"]
+        with Image.open(io.BytesIO(resp.content)) as page:
+            assert page.format == "JPEG"
+            assert page.info["dpi"] == (100, 100)
+    assert client.get(f"/api/pdf/images/jobs/{job_id}/pages/1").status_code == 404
+
+    job_dir = pdf_jobs.get(job_id).path
+    assert job_dir.is_dir()
+    assert client.delete(f"/api/pdf/images/jobs/{job_id}").status_code == 204
+    assert not job_dir.exists()
+    assert client.get(f"/api/pdf/images/jobs/{job_id}/pages/0").status_code == 404
+    assert client.delete(f"/api/pdf/images/jobs/{job_id}").status_code == 404
+
+
+def test_page_image_names_say_which_side_with_back_printing() -> None:
+    from proxy_scaler.api.routers.pdf import page_image_names
+    from proxy_scaler.api.schemas import PageImageFormatIn
+
+    assert page_image_names(
+        "Deck", [False, True, False, True], back_printing=True, image_format=PageImageFormatIn.JPG
+    ) == [
+        "Deck-page-01-front.jpg",
+        "Deck-page-02-back.jpg",
+        "Deck-page-03-front.jpg",
+        "Deck-page-04-back.jpg",
+    ]
+    # Numbering widens rather than mis-sorting past 99 pages.
+    names = page_image_names(
+        "Deck", [False] * 100, back_printing=False, image_format=PageImageFormatIn.PNG
+    )
+    assert names[0] == "Deck-page-001.png" and names[-1] == "Deck-page-100.png"
+
+
+def test_page_images_job_validation_and_single_flight(client: TestClient, tmp_path: Path) -> None:
+    pdf_jobs._reset_for_tests()
+    assert client.post("/api/pdf/images/jobs", json=_page_images_body(entries=[])).status_code == 400
+    assert client.post("/api/pdf/images/jobs", json=_page_images_body(image_format="gif")).status_code == 422
+
+    _write_gallery_item(tmp_path, os.environ["PROXY_SCALER_DB_PATH"], "tag-a")
+    running = pdf_jobs.create_job(filename="other.pdf", total=5)
+    assert client.post("/api/pdf/images/jobs", json=_page_images_body()).status_code == 409
+    # A job still rendering is cancelled, not discarded.
+    assert client.delete(f"/api/pdf/images/jobs/{running.id}").status_code == 404
+    assert client.get(f"/api/pdf/images/jobs/{running.id}/result").status_code == 409
+
+
+def test_page_images_job_refuses_a_render_that_cannot_fit_in_memory(
+    client: TestClient, tmp_path: Path, monkeypatch
+) -> None:
+    """Refused up front, with the numbers: running out mid-render usually
+    kills the server instead of raising anything it could report."""
+    from proxy_scaler import host_memory
+
+    pdf_jobs._reset_for_tests()
+    _write_gallery_item(tmp_path, os.environ["PROXY_SCALER_DB_PATH"], "tag-a")
+
+    monkeypatch.setattr(host_memory, "available_bytes", lambda: 10 * 1024 * 1024)
+    resp = client.post("/api/pdf/images/jobs", json=_page_images_body())
+    assert resp.status_code == 400
+    assert "memory" in resp.json()["detail"] and "lower Export DPI" in resp.json()["detail"]
+    assert pdf_jobs.active_count() == 0
+
+    # Unknown is not a reason to refuse.
+    monkeypatch.setattr(host_memory, "available_bytes", lambda: None)
+    resp = client.post("/api/pdf/images/jobs", json=_page_images_body())
+    assert resp.status_code == 202
+    assert _await_pdf_job(client, resp.json()["job_id"])["status"] == "done"
+
+
+def test_page_images_job_refuses_a_page_too_large_for_a_jpg(
+    client: TestClient, tmp_path: Path, monkeypatch
+) -> None:
+    from proxy_scaler import host_memory
+
+    pdf_jobs._reset_for_tests()
+    _write_gallery_item(tmp_path, os.environ["PROXY_SCALER_DB_PATH"], "tag-a")
+    monkeypatch.setattr(host_memory, "available_bytes", lambda: None)
+    resp = client.post(
+        "/api/pdf/images/jobs",
+        json=_page_images_body(page_width_mm=20000.0, export_dpi=100, image_format="jpg"),
+    )
+    assert resp.status_code == 400
+    assert "JPG" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("raised", "expected"),
+    [
+        (MemoryError(), "ran out of memory"),
+        (OSError(28, "No space left on device"), "ran out of disk space"),
+        (RuntimeError("boom"), "boom"),
+    ],
+)
+def test_page_images_job_reports_why_it_failed_and_leaves_nothing_behind(
+    client: TestClient, tmp_path: Path, monkeypatch, raised, expected
+) -> None:
+    """A MemoryError's str() is empty and an ENOSPC's names no remedy;
+    both reach the client as a sentence, and the job's files are gone."""
+    import tempfile
+
+    from proxy_scaler.api.routers import pdf as pdf_router
+
+    pdf_jobs._reset_for_tests()
+    _write_gallery_item(tmp_path, os.environ["PROXY_SCALER_DB_PATH"], "tag-a")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+
+    def explode(*_args, **_kwargs):
+        raise raised
+        yield  # pragma: no cover — makes this a generator, like the real one
+
+    monkeypatch.setattr(pdf_router, "render_page_images", explode)
+    for archive in (True, False):
+        resp = client.post("/api/pdf/images/jobs", json=_page_images_body(archive=archive))
+        assert resp.status_code == 202
+        final = _await_pdf_job(client, resp.json()["job_id"])
+        assert final["status"] == "failed"
+        assert expected in final["error"]
+        assert list((tmp_path / "tmp").iterdir()) == []
+
+
+def test_stale_page_image_scratch_is_swept_but_recent_is_kept(tmp_path, monkeypatch) -> None:
+    """What a killed server left behind goes; anything young enough to
+    belong to a live job — this process's or another's — stays."""
+    import tempfile
+
+    from proxy_scaler.api.routers import pdf as pdf_router
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    stale = tmp_path / "proxy-scaler-pages-old"
+    fresh = tmp_path / "proxy-scaler-pages-new"
+    other = tmp_path / "something-else"
+    for d in (stale, fresh, other):
+        d.mkdir()
+        (d / "page.png").write_bytes(b"x")
+    long_ago = time.time() - pdf_router._STALE_SCRATCH_SECONDS - 60
+    os.utime(stale, (long_ago, long_ago))
+    os.utime(other, (long_ago, long_ago))
+
+    pdf_router._sweep_stale_scratch()
+
+    assert not stale.exists()
+    assert fresh.exists() and other.exists()

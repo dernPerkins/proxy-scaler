@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import ConfirmDialog from "../components/ConfirmDialog";
 import ModelSelect from "../components/ModelSelect";
 import SelectMenu from "../components/SelectMenu";
+import SplitButton from "../components/SplitButton";
 import PresetBar from "../components/PresetBar";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { generationApi, ApiError } from "../api/generation";
@@ -17,6 +18,7 @@ import {
   serverSupportsCutterMarks,
   serverSupportsGuideStyles,
   serverSupportsOriginals,
+  serverSupportsPageImages,
   serverSupportsPerCardBacks,
   useServerReadiness,
   useServerVersion,
@@ -33,15 +35,18 @@ import { UploadCanceled } from "../uploadProgress";
 import {
   DownloadCanceled,
   runDownload,
+  runFolderDownload,
   setDownloadCancel,
   setDownloadPhase,
 } from "../download";
 import { OriginalsFallbackNote } from "../components/OriginalsFallbackNote";
 import { cutFileFilename, cutFileIsPerSheet, pdfFilename } from "../pdfFilename";
+import { zipFilename } from "../zipFilename";
 import type {
   Cutter,
   FlipEdge,
   InsetUnit,
+  PageImageFormat,
   PageOrder,
   PdfLayoutRequest,
   ReverseFill,
@@ -112,6 +117,25 @@ function matchPagePreset(width: number, height: number): string {
 
 type LayoutSettings = Omit<PdfLayoutRequest, "project_tag" | "entries" | "project_name">;
 
+// What Generate makes. The PDF is the button itself; the rest are its ▾:
+// the same pages as one image each, saved into a folder the user picks or
+// as a single ZIP.
+type PrintOutput = "pdf" | "jpg" | "jpg-zip" | "png" | "png-zip";
+
+const IMAGE_OUTPUTS: { key: Exclude<PrintOutput, "pdf">; label: string }[] = [
+  { key: "jpg", label: "Generate JPGs" },
+  { key: "jpg-zip", label: "Generate JPGs in ZIP" },
+  { key: "png", label: "Generate PNGs" },
+  { key: "png-zip", label: "Generate PNGs in ZIP" },
+];
+
+function imageOutput(output: Exclude<PrintOutput, "pdf">): {
+  format: PageImageFormat;
+  archive: boolean;
+} {
+  return { format: output.startsWith("png") ? "png" : "jpg", archive: output.endsWith("-zip") };
+}
+
 // --- Electronic cutter -------------------------------------------------------
 //
 // The registration-mark inset is stored in mm whatever the display unit.
@@ -180,6 +204,9 @@ export default function PdfPage() {
   // Same for the Card Guide offset: an older server prints the guides on
   // the trim line whatever is sent.
   const guideOffsetSupported = serverSupportsCardGuideOffset(serverVersion);
+  // An older server has no page-image route at all, so Generate offers the
+  // PDF alone against it.
+  const pageImagesSupported = serverSupportsPageImages(serverVersion);
   const cutter: Cutter = cutterSupported ? settings.cutter : "none";
   const cutterOn = cutter !== "none";
 
@@ -427,11 +454,16 @@ export default function PdfPage() {
   const fixBusy = fixing != null || deckImages.download.isPending || deckImages.upscale.isPending;
 
   // Generate with cards missing asks first: download their originals and
-  // then print, or print what there is.
-  const [askMissing, setAskMissing] = useState(false);
+  // then print, or print what there is. Holds the output that was asked
+  // for, so either answer goes on to make that one.
+  const [askMissing, setAskMissing] = useState<PrintOutput | null>(null);
   const [fetchingOriginals, setFetchingOriginals] = useState(false);
-  async function downloadThenPrint() {
-    setAskMissing(false);
+  function generate(output: PrintOutput) {
+    if (unprintableCount > 0) setAskMissing(output);
+    else void handleGenerate(output);
+  }
+  async function downloadThenPrint(output: PrintOutput) {
+    setAskMissing(null);
     setFetchingOriginals(true);
     try {
       const result = await deckImages.download.mutateAsync(unprintableCards);
@@ -443,7 +475,7 @@ export default function PdfPage() {
       setFetchingOriginals(false);
       refreshPreviews();
     }
-    await handleDownload();
+    await handleGenerate(output);
   }
 
   // cards_per_page is always cols*rows server-side (pdf_layout.resolve_page_
@@ -532,10 +564,14 @@ export default function PdfPage() {
    * for the URL, so the user can choose up front and walk away instead of
    * being interrupted by a dialog once the render finally lands.
    */
-  async function handleDownload() {
+  async function handleGenerate(output: PrintOutput) {
     if (projectTag == null || serverUnavailable) return;
     setDownloading(true);
     try {
+      if (output !== "pdf") {
+        await generatePageImages(output);
+        return;
+      }
       // The server renders from its registry, so any custom art it hasn't
       // seen has to be synced AND registered first — normally already done
       // at add time, but this self-heals customs added while no server was
@@ -559,25 +595,7 @@ export default function PdfPage() {
           completed: 0,
           total: started.total,
         });
-        setDownloadCancel(() => {
-          void generationApi.cancelPdfJob(started.job_id);
-        });
-
-        for (;;) {
-          const status = await generationApi.pdfJobStatus(started.job_id);
-          if (status.status === "done") break;
-          if (status.status === "canceled") throw new DownloadCanceled();
-          if (status.status === "failed") {
-            throw new Error(status.error || "PDF render failed.");
-          }
-          setDownloadPhase({
-            kind: "rendering",
-            label: "Rendering PDF…",
-            completed: status.completed,
-            total: status.total,
-          });
-          await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
-        }
+        await awaitRenderJob(started.job_id, "Rendering PDF…");
         // A plain GET, so Rust can stream it straight to disk.
         return { url: generationApi.pdfJobResultUrl(started.job_id) };
       });
@@ -588,6 +606,97 @@ export default function PdfPage() {
     } finally {
       setDownloading(false);
     }
+  }
+
+  /** Poll a render job to done, feeding the progress modal. Throws for a
+   *  failed job, and DownloadCanceled for a cancelled one. */
+  async function awaitRenderJob(jobId: string, label: string, unit?: string) {
+    setDownloadCancel(() => {
+      void generationApi.cancelPdfJob(jobId);
+    });
+    for (;;) {
+      let status;
+      try {
+        status = await generationApi.pdfJobStatus(jobId);
+      } catch (err) {
+        // The job is gone (the server restarted) or nothing answered at
+        // all. Mid-render that is nearly always the server process dying,
+        // and running out of memory is what kills it — which it cannot
+        // report itself, so this is where it gets said.
+        if (err instanceof ApiError && err.status !== 404) throw err;
+        throw new Error(
+          "Lost contact with the generation server while it was rendering. It may have run out of memory — try a lower Export DPI.",
+        );
+      }
+      if (status.status === "done") return;
+      if (status.status === "canceled") throw new DownloadCanceled();
+      if (status.status === "failed") throw new Error(status.error || "The render failed.");
+      setDownloadPhase({
+        kind: "rendering",
+        label,
+        unit,
+        completed: status.completed,
+        total: status.total,
+      });
+      await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+    }
+  }
+
+  /**
+   * The sheet as one image per page: the PDF's pages, rendered whole at the
+   * Export DPI. Same shape as the PDF — choose where it goes, render as a
+   * polled job, then transfer — with two ways to take delivery: a ZIP saved
+   * like any other download, or the pages saved one by one into a folder.
+   * Called inside handleGenerate's try, which owns the customs sync, the
+   * error toast and the busy flag.
+   */
+  async function generatePageImages(output: Exclude<PrintOutput, "pdf">) {
+    if (projectTag == null) return;
+    const { format, archive } = imageOutput(output);
+    const body = {
+      project_tag: projectTag,
+      entries,
+      project_name: projectName,
+      ...layout,
+      image_format: format,
+      archive,
+    };
+    const start = async () => {
+      const started = await generationApi.startPageImagesJob(body);
+      setDownloadPhase({
+        kind: "rendering",
+        label: "Rendering Pages…",
+        unit: "Page",
+        completed: 0,
+        total: started.total,
+      });
+      await awaitRenderJob(started.job_id, "Rendering Pages…", "Page");
+      return started;
+    };
+    if (archive) {
+      await runDownload(zipFilename(projectName), async () => {
+        const started = await start();
+        return { url: generationApi.pageImagesJobResultUrl(started.job_id) };
+      });
+      return;
+    }
+    let jobId: string | null = null;
+    await runFolderDownload(
+      `${format.toUpperCase()} Pages`,
+      async () => {
+        const started = await start();
+        jobId = started.job_id;
+        return started.files.map((filename, index) => ({
+          filename,
+          url: generationApi.pageImagesJobPageUrl(started.job_id, index),
+        }));
+      },
+      // The pages sit on the server until it is told they are no longer
+      // wanted; its own expiry is only the backstop.
+      () => {
+        if (jobId != null) void generationApi.discardPageImagesJob(jobId).catch(() => {});
+      },
+    );
   }
 
   /** The cut file. No render phase server-side — pure geometry, plus a
@@ -621,7 +730,7 @@ export default function PdfPage() {
   if (projectId == null) {
     return (
       <div>
-        <h2>PDF</h2>
+        <h2>Print</h2>
         <p className="hint" style={{ marginTop: 8 }}>
           Import a decklist on the Decklist tab to get started.
         </p>
@@ -1210,7 +1319,7 @@ export default function PdfPage() {
       </SidebarColumn>
 
       <main className="content">
-        <h2>PDF</h2>
+        <h2>Print</h2>
 
         {serverUnavailable && (
           <p className="error-text" style={{ marginTop: 10 }}>
@@ -1429,9 +1538,14 @@ export default function PdfPage() {
         )}
 
         <div className="summary-row" data-tour="pdf-download" data-tour-fit>
-          <button
-            className="btn-primary"
-            onClick={() => (unprintableCount > 0 ? setAskMissing(true) : void handleDownload())}
+          <SplitButton
+            primary
+            openUp
+            menuLabel="More output formats"
+            onClick={() => generate("pdf")}
+            // An older server makes the PDF only: no menu to offer.
+            options={pageImagesSupported ? IMAGE_OUTPUTS : []}
+            onPick={(key) => generate(key as PrintOutput)}
             disabled={
               downloading ||
               fetchingOriginals ||
@@ -1447,30 +1561,34 @@ export default function PdfPage() {
                   ? `This server needs to be v${BACK_PRINTING_MIN_SERVER_VERSION} or newer`
                   : previewQuery.data?.missing_back_image
                   ? "Pick a back image on the Backs tab, or turn back printing off"
-                  : undefined
+                  : pageImagesSupported
+                    ? "Generate the PDF. The ▾ makes the same pages as JPG or PNG images instead, at the Export DPI: into a folder you pick, or as one ZIP."
+                    : undefined
             }
-          >
-            {fetchingOriginals
-              ? "Downloading Originals…"
-              : downloading
-                ? "Generating…"
-                : "Generate & Download PDF"}
-          </button>
+            label={
+              fetchingOriginals
+                ? "Downloading Originals…"
+                : downloading
+                  ? "Generating…"
+                  : "Generate PDF"
+            }
+          />
           {askMissing && (
             <ConfirmDialog
               title="Some Cards Can't Print Yet"
               tone="primary"
               confirmLabel="Download Originals"
-              onConfirm={() => void downloadThenPrint()}
+              onConfirm={() => void downloadThenPrint(askMissing)}
               secondaryLabel="Print What I Have"
               onSecondary={() => {
-                setAskMissing(false);
-                void handleDownload();
+                setAskMissing(null);
+                void handleGenerate(askMissing);
               }}
-              onCancel={() => setAskMissing(false)}
+              onCancel={() => setAskMissing(null)}
             >
-              {unprintableCount} card(s) have no image to print and would be left out of this PDF.
-              Download their originals first and then print, or print without them.
+              {unprintableCount} card(s) have no image to print and would be left out of{" "}
+              {askMissing === "pdf" ? "this PDF" : "these pages"}. Download their originals first
+              and then print, or print without them.
             </ConfirmDialog>
           )}
           {cutterSupported && (

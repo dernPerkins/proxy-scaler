@@ -290,6 +290,12 @@ export const BACK_CARD_MIN_SERVER_VERSION = "0.6.0";
 // never rewrite it.
 export const CARD_GUIDE_OFFSET_MIN_SERVER_VERSION = "0.6.1";
 
+// Page images: POST /api/pdf/images/jobs, the sheet as one JPG or PNG per
+// page. A server below this has no such route and answers 404, so the
+// Print tab's Generate button offers the PDF alone against it. The release
+// this ships in; packaging/set-version.py must never rewrite it.
+export const PAGE_IMAGES_MIN_SERVER_VERSION = "0.6.1";
+
 function parseVersion(version: string): number[] | null {
   const parts = version.trim().split(".");
   if (parts.length === 0 || parts.length > 4) return null;
@@ -324,6 +330,11 @@ export function serverAtLeast(serverVersion: string | null, floor: string): bool
   if (serverVersion == null) return false;
   const comparison = compareVersions(serverVersion, floor);
   return comparison == null || comparison >= 0;
+}
+
+/** Can the connected server render the sheet as page images? */
+export function serverSupportsPageImages(serverVersion: string | null): boolean {
+  return serverAtLeast(serverVersion, PAGE_IMAGES_MIN_SERVER_VERSION);
 }
 
 /** Is the connected server new enough to be sent a back-printing render? */

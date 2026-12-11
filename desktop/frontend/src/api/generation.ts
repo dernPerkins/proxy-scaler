@@ -32,6 +32,8 @@ import type {
   LibraryStatus,
   LibraryUpscaleRequest,
   ModelOption,
+  PageImagesJobRequest,
+  PageImagesJobStarted,
   PdfJobRequest,
   PdfJobStarted,
   PdfJobStatus,
@@ -280,6 +282,24 @@ export const generationApi = {
   cancelPdfJob: (jobId: string) =>
     request<void>(`/api/pdf/jobs/${jobId}/cancel`, { method: "POST" }),
   pdfJobResultUrl: (jobId: string) => `${getApiBaseUrl()}/api/pdf/jobs/${jobId}/result`,
+
+  // --- Page-image jobs ---
+  // The same sheets as one JPG/PNG per page. Status and cancel are the
+  // PDF job routes above (one registry server-side); only the start and
+  // the result differ: one ZIP for an archived job, or each page by index
+  // for one saved into a folder — which the client then discards, since
+  // nothing else tells the server the pages have all been collected.
+  startPageImagesJob: (body: PageImagesJobRequest) =>
+    request<PageImagesJobStarted>("/api/pdf/images/jobs", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  pageImagesJobResultUrl: (jobId: string) =>
+    `${getApiBaseUrl()}/api/pdf/images/jobs/${jobId}/result`,
+  pageImagesJobPageUrl: (jobId: string, index: number) =>
+    `${getApiBaseUrl()}/api/pdf/images/jobs/${jobId}/pages/${index}`,
+  discardPageImagesJob: (jobId: string) =>
+    request<void>(`/api/pdf/images/jobs/${jobId}`, { method: "DELETE" }),
 
   // --- ZIP export ---
   exportZipPreview: (body: ExportZipRequest) =>

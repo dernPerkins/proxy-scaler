@@ -694,6 +694,31 @@ class PdfJobStatusOut(BaseModel):
     error: str | None = None
 
 
+class PageImageFormatIn(str, Enum):
+    JPG = "jpg"
+    PNG = "png"
+
+
+class PdfPageImagesIn(PdfLayoutIn):
+    """The sheet, as one image per page instead of a PDF: the same layout
+    request plus how to deliver it."""
+
+    image_format: PageImageFormatIn = PageImageFormatIn.JPG
+    # True: one ZIP of every page (GET .../result). False: the pages stay
+    # on the server to be fetched one at a time (GET .../pages/{index}),
+    # for a client saving them into a folder.
+    archive: bool = True
+
+
+class PdfPageImagesJobOut(BaseModel):
+    job_id: str
+    # Pages to render — the progress bar's denominator, and len(files).
+    total: int
+    # Each page's file name, in the PDF's page order. Known before the
+    # render starts, so the client can say what it is about to save.
+    files: list[str]
+
+
 class PdfPageSlotOut(BaseModel):
     card_name: str
     face_label: str | None = None
