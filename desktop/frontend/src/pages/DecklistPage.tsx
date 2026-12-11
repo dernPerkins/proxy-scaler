@@ -23,6 +23,7 @@ import {
   SparklesIcon,
   TrashIcon,
 } from "../components/RowIcons";
+import PresetBar from "../components/PresetBar";
 import ServerSwitcher from "../components/ServerSwitcher";
 import StatusBadge from "../components/StatusBadge";
 import SetIcon from "../components/SetIcon";
@@ -1373,6 +1374,9 @@ export default function DecklistPage() {
             {orderNotes}
           </LibraryAddPanel>
         <aside className="sidebar panel">
+          {/* First, as on the PDF and ZIP tabs: presets of the upscale
+              settings below (settingsPresets.ts). */}
+          <PresetBar kind="decklist" tourId="decklist-presets" />
           <h3 style={{ marginBottom: 14 }}>Settings</h3>
 
           {/* Above the field group, and never behind a project check:

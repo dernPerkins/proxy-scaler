@@ -21,62 +21,18 @@ CREATE TABLE IF NOT EXISTS projects (
     tag TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL UNIQUE,
     import_decklist_text TEXT NOT NULL DEFAULT '',
-    model TEXT NOT NULL DEFAULT 'ultrasharp_v2',
-    dpi_targets TEXT NOT NULL DEFAULT '1200',
-    skip_existing INTEGER NOT NULL DEFAULT 1,
-    tile_size INTEGER NOT NULL DEFAULT 0,
-    page_width_mm REAL NOT NULL DEFAULT 210.0,
-    page_height_mm REAL NOT NULL DEFAULT 297.0,
-    cols INTEGER NOT NULL DEFAULT 3,
-    rows INTEGER NOT NULL DEFAULT 3,
-    bleed_mm REAL NOT NULL DEFAULT 1.0,
-    spacing_x_mm REAL NOT NULL DEFAULT 0.0,
-    spacing_y_mm REAL NOT NULL DEFAULT 0.0,
-    offset_x_mm REAL NOT NULL DEFAULT 0.0,
-    offset_y_mm REAL NOT NULL DEFAULT 0.0,
-    guide_width_pt REAL NOT NULL DEFAULT 0.75,
-    guide_length_mm REAL NOT NULL DEFAULT 2.75,
-    export_dpi INTEGER NOT NULL DEFAULT 1200,
-    show_cut_lines INTEGER NOT NULL DEFAULT 1,
-    preferred_dpi INTEGER,
-    preferred_model TEXT,
-    preferred_lang TEXT NOT NULL DEFAULT 'en',
-    -- The import box's \"All Languages\" checkbox: 1 = best-effort matching
-    -- across languages, 0 = strictly the preferred_lang (see the resolve-
-    -- gated import flow in ARCHITECTURE.md).
-    lang_any INTEGER NOT NULL DEFAULT 0,
-    -- Electronic cutter (PDF tab): which cutter ('none' | 'silhouette'),
-    -- its registration-mark style, the orientation the sheet is loaded
-    -- into it, the mark inset, and the per-page-kind HIDE flags — same
-    -- polarity and same back-page default as the guide flags. The enum-
-    -- like strings are opaque to Rust; the generation server validates.
-    cutter TEXT NOT NULL DEFAULT 'none',
-    cutter_mark_style TEXT NOT NULL DEFAULT 'three_point',
-    cutter_orientation TEXT NOT NULL DEFAULT 'portrait',
-    cutter_inset_mm REAL NOT NULL DEFAULT 10.0,
-    hide_cutter_marks_front INTEGER NOT NULL DEFAULT 0,
-    hide_cutter_marks_back INTEGER NOT NULL DEFAULT 1,
-    export_image_format TEXT NOT NULL DEFAULT 'jpg',
-    export_with_bleed INTEGER NOT NULL DEFAULT 0,
-    export_bleed_mm REAL NOT NULL DEFAULT 3.0,
-    custom_upscale TEXT NOT NULL DEFAULT 'off',
-    import_art_source TEXT NOT NULL DEFAULT 'scryfall',
-    -- Guide styling (PDF tab). guide_width_pt / guide_length_mm above are
-    -- the Card Guides'; page_guide_width_pt is NULL until set and then
-    -- reads as the Card Guides' width (the two shared one width before).
-    -- Colors are '#RRGGBB'; the line/corner strings are opaque to Rust —
-    -- the generation server validates them.
-    page_guide_width_pt REAL,
-    card_guide_color TEXT NOT NULL DEFAULT '#00AA50',
-    page_guide_color TEXT NOT NULL DEFAULT '#000000',
-    card_guide_line TEXT NOT NULL DEFAULT 'solid',
-    page_guide_line TEXT NOT NULL DEFAULT 'solid',
-    card_guide_corners TEXT NOT NULL DEFAULT 'square',
-    corner_radius TEXT NOT NULL DEFAULT 'modern',
-    custom_corner_radius_mm REAL NOT NULL DEFAULT 2.5,
-    -- How far Card Guides sit out from the trim line, onto the bleed.
-    -- The generation server limits it to fit the bleed.
-    card_guide_offset_mm REAL NOT NULL DEFAULT 0,
+    -- Every per-project setting, as the serde JSON of ProjectSettings
+    -- (docs/adr/0013). Adding a setting means adding a struct field and its
+    -- default, nothing here. back_image_id is the one setting kept out of it.
+    settings TEXT NOT NULL DEFAULT '{}',
+    -- This project's Selected Back — a pointer into back_images, nullable
+    -- (a project may have none). A column of its own rather than part of
+    -- `settings` because back_images.rs counts and clears it across every
+    -- project. Deliberately not a real foreign key: deleting a back nulls
+    -- referencing projects explicitly (see delete_back_image) rather than
+    -- reassigning them to the app default, so a project never quietly
+    -- starts printing a different back than it did last month.
+    back_image_id INTEGER,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -180,15 +136,20 @@ CREATE TABLE IF NOT EXISTS back_images (
 );
 ";
 
-// Columns added to `projects` after its initial release — `CREATE TABLE IF
-// NOT EXISTS` (in SCHEMA above) only helps a genuinely fresh database; an
-// existing projects.db from before these columns existed needs them added
-// explicitly. No formal migration/version system exists in this file (see
-// proxy_scaler/db.py for that pattern on the Python side) — this is
-// additive-only and idempotent by checking PRAGMA table_info() each time,
-// matching how the rest of this file already re-runs its schema
-// defensively on every open_db() call.
-const PROJECTS_ADDED_COLUMNS: &[(&str, &str)] = &[
+// The settings columns `projects` had before they moved into its `settings`
+// JSON (docs/adr/0013). Only migrate_projects_to_json_settings reads this:
+// it first brings a pre-JSON table of any age up to the last column shape
+// (add_missing_columns is additive and idempotent), then copies each row's
+// settings into JSON and rebuilds the table without these columns. Nothing
+// writes them any more. The comments are kept because they explain the
+// settings themselves, which still live on as ProjectSettings fields.
+const LEGACY_PROJECTS_COLUMNS: &[(&str, &str)] = &[
+    // The first release's own settings columns. Listed so a table that
+    // somehow lacks one still migrates; any real pre-JSON table has them.
+    ("model", "TEXT NOT NULL DEFAULT 'ultrasharp_v2'"),
+    ("dpi_targets", "TEXT NOT NULL DEFAULT '1200'"),
+    ("skip_existing", "INTEGER NOT NULL DEFAULT 1"),
+    ("tile_size", "INTEGER NOT NULL DEFAULT 0"),
     ("page_width_mm", "REAL NOT NULL DEFAULT 210.0"),
     ("page_height_mm", "REAL NOT NULL DEFAULT 297.0"),
     ("cols", "INTEGER NOT NULL DEFAULT 3"),
@@ -314,7 +275,7 @@ const PROJECT_CARDS_ADDED_COLUMNS: &[(&str, &str)] = &[
     // A pointer into custom_images when this card is a user-uploaded
     // front rather than a Scryfall printing. Mutually exclusive with
     // scryfall_id in practice, though not enforced here: like
-    // back_image_id above, ALTER TABLE ADD COLUMN can't attach a real
+    // projects.back_image_id, ALTER TABLE ADD COLUMN can't attach a real
     // foreign key in SQLite. Deleting a custom image deletes its cards
     // outright (see custom_images::delete_custom_image_row) — a card with
     // no art and no way to get any is not a card.
@@ -432,26 +393,11 @@ fn migrate_guide_flags(conn: &Connection) -> Result<(), String> {
     write_app_setting(conn, MIGRATED_KEY, "1")
 }
 
-/// Rename the page-order value `interleaved` to `duplex`, on every open.
-///
-/// Only ever a concern for a database written by a pre-release build:
-/// the mode shipped under the wrong name — "interleaved" describes how
-/// the pages are arranged, where the user is choosing whether they are
-/// duplex printing — and the column default changed with it. Rows added
-/// before the rename keep the old string, which no longer deserializes
-/// into PageOrder on the server.
-///
-/// Not once-guarded: SQLite bakes a column's DEFAULT into the table
-/// definition when the column is added, so a database whose page_order
-/// column was added by a pre-rename build keeps DEFAULT 'interleaved'
-/// forever, and any INSERT that omits page_order revives the old string
-/// long after a one-shot migration has come and gone. insert_project now
-/// sets the value explicitly, but this sweep stays unconditional to catch
-/// rows such a database already grew between the one-shot fix and now.
 /// The Sort control's "Custom" became "Manual" and "(none)" was removed.
 /// Manual starts from insert order until something is dragged, so a
-/// "(none)" project reads the same as before. Unconditional, like
-/// migrate_page_order_naming: the frontend only writes the new names.
+/// "(none)" project reads the same as before. Part of the one-time move to
+/// JSON settings (convert_legacy_projects): the frontend only writes the
+/// new names, so only a pre-JSON table can hold the old ones.
 fn migrate_sort_naming(conn: &Connection) -> Result<(), String> {
     conn.execute(
         "UPDATE projects SET sort_primary = 'Manual' WHERE sort_primary IN ('Custom', '(none)')",
@@ -461,6 +407,12 @@ fn migrate_sort_naming(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+/// Rename the page-order value `interleaved` to `duplex`. Only a database
+/// written by a pre-release build holds it: the mode shipped under the
+/// wrong name, and a page_order column added by such a build kept DEFAULT
+/// 'interleaved' baked into the table, so rows inserted later could revive
+/// it. Part of the one-time move to JSON settings, which also retires that
+/// column default: insert_project now writes every setting itself.
 fn migrate_page_order_naming(conn: &Connection) -> Result<(), String> {
     conn.execute(
         "UPDATE projects SET page_order = 'duplex' WHERE page_order = 'interleaved'",
@@ -470,6 +422,14 @@ fn migrate_page_order_naming(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the one-time copy of a pre-JSON database is kept, beside it.
+const SETTINGS_JSON_BACKUP_FILENAME: &str = "projects.pre-settings-json.db";
+/// app_settings key holding that copy's path while it exists, so App
+/// Settings can offer to delete it.
+const SETTINGS_JSON_BACKUP_KEY: &str = "settings_json_backup";
+/// PRAGMA user_version once `projects` keeps its settings as JSON.
+const SETTINGS_JSON_VERSION: i64 = 1;
+
 pub(crate) fn open_db(app: &AppHandle) -> Result<Connection, String> {
     let dir = app
         .path()
@@ -477,18 +437,239 @@ pub(crate) fn open_db(app: &AppHandle) -> Result<Connection, String> {
         .map_err(|e| format!("failed to resolve app data dir: {e}"))?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create app data dir: {e}"))?;
     let conn = Connection::open(dir.join(DB_FILENAME)).map_err(|e| e.to_string())?;
-    conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
-    add_missing_columns(&conn, "projects", PROJECTS_ADDED_COLUMNS)?;
-    add_missing_columns(&conn, "project_cards", PROJECT_CARDS_ADDED_COLUMNS)?;
-    add_missing_columns(&conn, "custom_images", CUSTOM_IMAGES_ADDED_COLUMNS)?;
-    add_missing_columns(&conn, "back_images", BACK_IMAGES_ADDED_COLUMNS)?;
-    add_missing_columns(&conn, "custom_images", crate::mpc_art::MPC_ADDED_COLUMNS)?;
-    add_missing_columns(&conn, "back_images", crate::mpc_art::MPC_ADDED_COLUMNS)?;
-    add_missing_columns(&conn, "card_placements", CARD_PLACEMENTS_ADDED_COLUMNS)?;
-    migrate_guide_flags(&conn)?;
-    migrate_page_order_naming(&conn)?;
-    migrate_sort_naming(&conn)?;
+    prepare_db(&conn, Some(&dir.join(SETTINGS_JSON_BACKUP_FILENAME)))?;
     Ok(conn)
+}
+
+/// The schema every connection needs, then any pending migration. Runs on
+/// every open_db, so each step is idempotent. `backup_path` is where a
+/// migration copies the database first; None (tests) skips the copy.
+fn prepare_db(conn: &Connection, backup_path: Option<&std::path::Path>) -> Result<(), String> {
+    conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+    add_missing_columns(conn, "project_cards", PROJECT_CARDS_ADDED_COLUMNS)?;
+    add_missing_columns(conn, "custom_images", CUSTOM_IMAGES_ADDED_COLUMNS)?;
+    add_missing_columns(conn, "back_images", BACK_IMAGES_ADDED_COLUMNS)?;
+    add_missing_columns(conn, "custom_images", crate::mpc_art::MPC_ADDED_COLUMNS)?;
+    add_missing_columns(conn, "back_images", crate::mpc_art::MPC_ADDED_COLUMNS)?;
+    add_missing_columns(conn, "card_placements", CARD_PLACEMENTS_ADDED_COLUMNS)?;
+    migrate_projects_to_json_settings(conn, backup_path)
+}
+
+fn user_version(conn: &Connection) -> Result<i64, String> {
+    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| e.to_string())
+}
+
+fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>, String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| e.to_string())?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string());
+    names
+}
+
+/// Move a pre-JSON `projects` table's settings into its `settings` column,
+/// once (docs/adr/0013). Guarded by PRAGMA user_version, the first use of
+/// it in this database.
+///
+/// A database SCHEMA just created already has the new shape and is only
+/// stamped. An older one is:
+/// 1. copied to `backup_path` (VACUUM INTO, so the copy is consistent),
+///    unless it holds no projects or a copy from an interrupted run exists;
+/// 2. brought up to its last column shape and the old column migrations;
+/// 3. converted row by row, each row's JSON read back through the new path
+///    and checked equal to what the column code loaded — any difference
+///    rolls the whole thing back and names the project;
+/// 4. rebuilt without the old columns (SQLite's table-rebuild procedure),
+///    keeping ids and the AUTOINCREMENT high-water mark.
+///
+/// Steps 2-4 and the version stamp are one IMMEDIATE transaction. Every
+/// Tauri command opens its own connection, so two can arrive here at once:
+/// the second waits on the lock, then finds the version already stamped.
+fn migrate_projects_to_json_settings(
+    conn: &Connection,
+    backup_path: Option<&std::path::Path>,
+) -> Result<(), String> {
+    if user_version(conn)? >= SETTINGS_JSON_VERSION {
+        return Ok(());
+    }
+    let legacy = !table_columns(conn, "projects")?.contains("settings");
+    if legacy {
+        let project_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        if let (Some(path), true) = (backup_path, project_count > 0) {
+            backup_before_migrating(conn, path)?;
+        }
+    }
+
+    // The bundled SQLite enforces foreign keys by default
+    // (SQLITE_DEFAULT_FOREIGN_KEYS=1), so dropping the old table during the
+    // rebuild would cascade into project_cards and delete every card. As
+    // SQLite's table-rebuild procedure says, they go off for the rebuild and
+    // back on after it. The pragma does nothing inside a transaction, hence
+    // here, before BEGIN.
+    let foreign_keys: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if legacy {
+        conn.execute_batch("PRAGMA foreign_keys = OFF").map_err(|e| e.to_string())?;
+    }
+    let outcome = run_settings_json_migration(conn);
+    if legacy && foreign_keys != 0 {
+        conn.execute_batch("PRAGMA foreign_keys = ON").map_err(|e| e.to_string())?;
+    }
+    outcome
+}
+
+fn run_settings_json_migration(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
+    let result = (|| {
+        // Re-checked under the lock: another connection may have finished
+        // the migration while this one waited for it.
+        if user_version(conn)? >= SETTINGS_JSON_VERSION {
+            return Ok(());
+        }
+        if !table_columns(conn, "projects")?.contains("settings") {
+            convert_legacy_projects(conn)?;
+        }
+        conn.execute_batch(&format!("PRAGMA user_version = {SETTINGS_JSON_VERSION}"))
+            .map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(()) => conn.execute_batch("COMMIT").map_err(|e| e.to_string()),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(format!("Couldn't upgrade the projects database: {e}"))
+        }
+    }
+}
+
+/// The copy taken before migrating, recorded so App Settings can offer to
+/// delete it. An existing file (a run that failed after copying) is kept,
+/// not overwritten: it is the older, untouched one.
+fn backup_before_migrating(conn: &Connection, path: &std::path::Path) -> Result<(), String> {
+    if !path.exists() {
+        let target = path.to_string_lossy().to_string();
+        if let Err(e) = conn.execute("VACUUM INTO ?1", params![target]) {
+            // Two connections can race to here; the loser's VACUUM INTO
+            // fails because the winner's file now exists, which is fine.
+            if !path.exists() {
+                return Err(format!("couldn't back up the projects database: {e}"));
+            }
+        }
+    }
+    write_app_setting(conn, SETTINGS_JSON_BACKUP_KEY, &path.to_string_lossy())
+}
+
+/// Steps 2-4 of migrate_projects_to_json_settings, inside its transaction.
+fn convert_legacy_projects(conn: &Connection) -> Result<(), String> {
+    add_missing_columns(conn, "projects", LEGACY_PROJECTS_COLUMNS)?;
+    migrate_guide_flags(conn)?;
+    migrate_page_order_naming(conn)?;
+    migrate_sort_naming(conn)?;
+
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT id, name FROM projects ORDER BY id")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
+        rows
+    };
+    let mut converted: Vec<(i64, String)> = Vec::with_capacity(rows.len());
+    for (id, name) in rows {
+        let label = if name.is_empty() { "the Unnamed Project".to_string() } else { format!("{name:?}") };
+        let old = legacy_settings_for_project(conn, id).map_err(|e| format!("{label}: {e}"))?;
+        let json = settings_to_json(&old)?;
+        let reread = settings_from_json(&json, old.back_image_id)?;
+        if reread != old {
+            return Err(format!("{label}'s settings didn't survive the move to JSON"));
+        }
+        converted.push((id, json));
+    }
+
+    // Kept across the rebuild: dropping the table drops its sqlite_sequence
+    // row, and without it a deleted project's id could be handed out again
+    // — to a project that would then inherit any project_cards rows the
+    // deleted one left behind (possible in a database written before
+    // foreign keys were enforced).
+    let high_water: i64 = conn
+        .query_row(
+            "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'projects'), 0)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+
+    conn.execute_batch(
+        "CREATE TABLE projects_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tag TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL UNIQUE,
+            import_decklist_text TEXT NOT NULL DEFAULT '',
+            settings TEXT NOT NULL DEFAULT '{}',
+            back_image_id INTEGER,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );",
+    )
+    .map_err(|e| e.to_string())?;
+    {
+        let mut insert = conn
+            .prepare(
+                "INSERT INTO projects_new (id, tag, name, import_decklist_text, settings,
+                                           back_image_id, created_at, updated_at)
+                 SELECT id, tag, name, import_decklist_text, ?2, back_image_id,
+                        created_at, updated_at
+                 FROM projects WHERE id = ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        for (id, json) in &converted {
+            insert.execute(params![id, json]).map_err(|e| e.to_string())?;
+        }
+    }
+    let card_count = |conn: &Connection| -> Result<i64, String> {
+        conn.query_row("SELECT COUNT(*) FROM project_cards", [], |row| row.get(0))
+            .map_err(|e| e.to_string())
+    };
+    let cards_before = card_count(conn)?;
+    conn.execute_batch(
+        "DROP TABLE projects;
+         ALTER TABLE projects_new RENAME TO projects;",
+    )
+    .map_err(|e| e.to_string())?;
+    // The rebuild must never touch a card. Foreign keys are off for it (see
+    // migrate_projects_to_json_settings); this catches it if they weren't.
+    let cards_after = card_count(conn)?;
+    if cards_after != cards_before {
+        return Err(format!(
+            "rebuilding the projects table would have removed cards ({cards_before} before, {cards_after} after)"
+        ));
+    }
+    conn.execute(
+        "UPDATE sqlite_sequence SET seq = MAX(seq, ?1) WHERE name = 'projects'",
+        params![high_water],
+    )
+    .map_err(|e| e.to_string())?;
+    if high_water > 0 {
+        // No row yet when the table was empty: nothing was inserted.
+        conn.execute(
+            "INSERT INTO sqlite_sequence (name, seq)
+             SELECT 'projects', ?1 WHERE NOT EXISTS
+                 (SELECT 1 FROM sqlite_sequence WHERE name = 'projects')",
+            params![high_water],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 pub(crate) fn now_timestamp() -> String {
@@ -622,7 +803,19 @@ pub struct ProjectSummary {
     pub updated_at: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+/// Every per-project setting. Stored as this struct's JSON in
+/// `projects.settings` (docs/adr/0013), apart from back_image_id, which has
+/// a column of its own; see settings_to_json / settings_from_json. The same
+/// JSON crosses the Tauri IPC both ways, and the frontend's presets and
+/// import defaults store fields by these names, so renaming a field is a
+/// breaking change.
+///
+/// `#[serde(default)]` on the struct fills any missing field from
+/// `impl Default`, so a stored blob or an older frontend's payload that
+/// predates a field never fails to load and never wipes the others. A
+/// field-level default, where one is given, wins over it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProjectSettings {
     pub model: String,
     pub dpi_targets: Vec<i64>,
@@ -719,7 +912,7 @@ pub struct ProjectSettings {
     // matter on the side you cut from.
     #[serde(default = "default_true")]
     pub hide_cutter_marks_back: bool,
-    // Export tab output options — see PROJECTS_ADDED_COLUMNS. Defaulted
+    // Export tab output options — see LEGACY_PROJECTS_COLUMNS. Defaulted
     // on deserialize so a frontend build that predates them can't wipe
     // them.
     #[serde(default = "default_export_image_format")]
@@ -728,7 +921,7 @@ pub struct ProjectSettings {
     pub export_with_bleed: bool,
     #[serde(default = "default_export_bleed_mm")]
     pub export_bleed_mm: f64,
-    // The ZIP export's back rules — see PROJECTS_ADDED_COLUMNS. Same
+    // The ZIP export's back rules — see LEGACY_PROJECTS_COLUMNS. Same
     // defaulting reason as the output options above.
     #[serde(default = "default_reverse_fill")]
     pub export_reverse_fill: String,
@@ -741,11 +934,11 @@ pub struct ProjectSettings {
     // a frontend build that predates it can't wipe it.
     #[serde(default = "default_custom_upscale")]
     pub custom_upscale: String,
-    // The Decklist import toggle — see PROJECTS_ADDED_COLUMNS. Defaulted
+    // The Decklist import toggle — see LEGACY_PROJECTS_COLUMNS. Defaulted
     // on deserialize for the same reason as custom_upscale.
     #[serde(default = "default_import_art_source")]
     pub import_art_source: String,
-    // Guide styling — see PROJECTS_ADDED_COLUMNS. Defaulted on deserialize
+    // Guide styling — see LEGACY_PROJECTS_COLUMNS. Defaulted on deserialize
     // so a frontend build that predates them can't wipe them. A None page
     // width is stored as NULL and loads as the Card Guides' width.
     #[serde(default)]
@@ -1071,14 +1264,6 @@ fn stored_card_dedup_keys(
     keys
 }
 
-fn dpi_targets_to_text(dpi_targets: &[i64]) -> String {
-    dpi_targets
-        .iter()
-        .map(|d| d.to_string())
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
 fn dpi_targets_from_text(text: &str) -> Vec<i64> {
     text.split(',')
         .filter_map(|s| s.trim().parse::<i64>().ok())
@@ -1162,14 +1347,83 @@ fn cards_for_project(conn: &Connection, project_id: i64) -> Result<Vec<CardRow>,
     Ok(cards)
 }
 
+/// A settings JSON as stored, back to ProjectSettings. Applies the two
+/// read-time rules the column store always applied, so a project loads the
+/// same however its settings were saved: a custom_upscale other than
+/// "native" reads as "target", and an unset Page Guide width reads as the
+/// Card Guides' (never None on the way out, so the frontend always has a
+/// number to show).
+fn settings_from_json(json: &str, back_image_id: Option<i64>) -> Result<ProjectSettings, String> {
+    let mut settings: ProjectSettings =
+        serde_json::from_str(json).map_err(|e| format!("unreadable project settings: {e}"))?;
+    settings.back_image_id = back_image_id;
+    settings.custom_upscale = custom_upscale_mode(std::mem::take(&mut settings.custom_upscale));
+    if settings.page_guide_width_pt.is_none() {
+        settings.page_guide_width_pt = Some(settings.guide_width_pt);
+    }
+    Ok(settings)
+}
+
+/// ProjectSettings as stored in `projects.settings`: its JSON without
+/// back_image_id, which is written to its own column.
+fn settings_to_json(settings: &ProjectSettings) -> Result<String, String> {
+    let mut value = serde_json::to_value(settings).map_err(|e| e.to_string())?;
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("back_image_id");
+    }
+    serde_json::to_string(&value).map_err(|e| e.to_string())
+}
+
+/// One project's settings, without its cards.
+fn project_settings(conn: &Connection, project_id: i64) -> Result<ProjectSettings, String> {
+    let (json, back_image_id): (String, Option<i64>) = conn
+        .query_row(
+            "SELECT settings, back_image_id FROM projects WHERE id = ?1",
+            params![project_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => format!("project {project_id} not found"),
+            other => other.to_string(),
+        })?;
+    settings_from_json(&json, back_image_id)
+}
+
 fn load_project(conn: &Connection, project_id: i64) -> Result<LoadedProject, String> {
-    // Named column access (row.get("...")) rather than positional indices —
-    // the projects table has grown enough columns (generation settings +
-    // the full PDF layout) that positional indices stop being readable.
+    let (tag, name, import_decklist_text, created_at, updated_at): (
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = conn
+        .query_row(
+            "SELECT tag, name, import_decklist_text, created_at, updated_at
+             FROM projects WHERE id = ?1",
+            params![project_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => format!("project {project_id} not found"),
+            other => other.to_string(),
+        })?;
+    Ok(LoadedProject {
+        id: project_id,
+        tag,
+        name,
+        import_decklist_text,
+        settings: project_settings(conn, project_id)?,
+        cards: cards_for_project(conn, project_id)?,
+        created_at,
+        updated_at,
+    })
+}
+
+/// A pre-JSON row's settings, read from its columns exactly as load_project
+/// did before docs/adr/0013. Only convert_legacy_projects calls it, to build
+/// each project's JSON and to check the JSON reads back the same.
+fn legacy_settings_for_project(conn: &Connection, project_id: i64) -> Result<ProjectSettings, String> {
     struct Row {
-        tag: String,
-        name: String,
-        import_decklist_text: String,
         model: String,
         dpi_targets_text: String,
         skip_existing: bool,
@@ -1227,13 +1481,11 @@ fn load_project(conn: &Connection, project_id: i64) -> Result<LoadedProject, Str
         corner_radius: String,
         custom_corner_radius_mm: f64,
         card_guide_offset_mm: f64,
-        created_at: String,
-        updated_at: String,
     }
 
     let loaded: Row = conn
         .query_row(
-            "SELECT tag, name, import_decklist_text, model, dpi_targets, skip_existing, tile_size,
+            "SELECT model, dpi_targets, skip_existing, tile_size,
                     page_width_mm, page_height_mm, cols, rows, bleed_mm, spacing_x_mm, spacing_y_mm,
                     offset_x_mm, offset_y_mm, guide_width_pt, guide_length_mm, export_dpi,
                     hide_card_guides_front, hide_page_guides_front,
@@ -1250,15 +1502,11 @@ fn load_project(conn: &Connection, project_id: i64) -> Result<LoadedProject, Str
                     custom_upscale, import_art_source,
                     page_guide_width_pt, card_guide_color, page_guide_color,
                     card_guide_line, page_guide_line, card_guide_corners,
-                    corner_radius, custom_corner_radius_mm, card_guide_offset_mm,
-                    created_at, updated_at
+                    corner_radius, custom_corner_radius_mm, card_guide_offset_mm
              FROM projects WHERE id = ?1",
             params![project_id],
             |row| {
                 Ok(Row {
-                    tag: row.get("tag")?,
-                    name: row.get("name")?,
-                    import_decklist_text: row.get("import_decklist_text")?,
                     model: row.get("model")?,
                     dpi_targets_text: row.get("dpi_targets")?,
                     skip_existing: row.get("skip_existing")?,
@@ -1316,8 +1564,6 @@ fn load_project(conn: &Connection, project_id: i64) -> Result<LoadedProject, Str
                     corner_radius: row.get("corner_radius")?,
                     custom_corner_radius_mm: row.get("custom_corner_radius_mm")?,
                     card_guide_offset_mm: row.get("card_guide_offset_mm")?,
-                    created_at: row.get("created_at")?,
-                    updated_at: row.get("updated_at")?,
                 })
             },
         )
@@ -1326,77 +1572,68 @@ fn load_project(conn: &Connection, project_id: i64) -> Result<LoadedProject, Str
             other => other.to_string(),
         })?;
 
-    Ok(LoadedProject {
-        id: project_id,
-        tag: loaded.tag,
-        name: loaded.name,
-        import_decklist_text: loaded.import_decklist_text,
-        settings: ProjectSettings {
-            model: loaded.model,
-            dpi_targets: dpi_targets_from_text(&loaded.dpi_targets_text),
-            skip_existing: loaded.skip_existing,
-            tile_size: loaded.tile_size,
-            page_width_mm: loaded.page_width_mm,
-            page_height_mm: loaded.page_height_mm,
-            cols: loaded.cols,
-            rows: loaded.rows,
-            bleed_mm: loaded.bleed_mm,
-            spacing_x_mm: loaded.spacing_x_mm,
-            spacing_y_mm: loaded.spacing_y_mm,
-            offset_x_mm: loaded.offset_x_mm,
-            offset_y_mm: loaded.offset_y_mm,
-            guide_width_pt: loaded.guide_width_pt,
-            guide_length_mm: loaded.guide_length_mm,
-            export_dpi: loaded.export_dpi,
-            hide_card_guides_front: loaded.hide_card_guides_front,
-            hide_page_guides_front: loaded.hide_page_guides_front,
-            hide_card_guides_back: loaded.hide_card_guides_back,
-            hide_page_guides_back: loaded.hide_page_guides_back,
-            back_printing: loaded.back_printing,
-            back_faces_as_reverse: loaded.back_faces_as_reverse,
-            reverse_fill: loaded.reverse_fill,
-            page_order: loaded.page_order,
-            flip_edge: loaded.flip_edge,
-            back_offset_x_mm: loaded.back_offset_x_mm,
-            back_offset_y_mm: loaded.back_offset_y_mm,
-            back_image_id: loaded.back_image_id,
-            preferred_dpi: loaded.preferred_dpi,
-            preferred_model: loaded.preferred_model,
-            use_originals: loaded.use_originals,
-            preferred_lang: loaded.preferred_lang,
-            lang_any: loaded.lang_any,
-            sort_primary: loaded.sort_primary,
-            sort_descending: loaded.sort_descending,
-            cutter: loaded.cutter,
-            cutter_mark_style: loaded.cutter_mark_style,
-            cutter_orientation: loaded.cutter_orientation,
-            cutter_inset_mm: loaded.cutter_inset_mm,
-            hide_cutter_marks_front: loaded.hide_cutter_marks_front,
-            hide_cutter_marks_back: loaded.hide_cutter_marks_back,
-            export_image_format: loaded.export_image_format,
-            export_with_bleed: loaded.export_with_bleed,
-            export_bleed_mm: loaded.export_bleed_mm,
-            export_reverse_fill: loaded.export_reverse_fill,
-            export_back_faces_as_reverse: loaded.export_back_faces_as_reverse,
-            custom_upscale: loaded.custom_upscale,
-            import_art_source: loaded.import_art_source,
-            // Never None on the way out, so the frontend always has a
-            // number to show: unset means "the Card Guides' width".
-            page_guide_width_pt: Some(
-                loaded.page_guide_width_pt.unwrap_or(loaded.guide_width_pt),
-            ),
-            card_guide_color: loaded.card_guide_color,
-            page_guide_color: loaded.page_guide_color,
-            card_guide_line: loaded.card_guide_line,
-            page_guide_line: loaded.page_guide_line,
-            card_guide_corners: loaded.card_guide_corners,
-            corner_radius: loaded.corner_radius,
-            custom_corner_radius_mm: loaded.custom_corner_radius_mm,
-            card_guide_offset_mm: loaded.card_guide_offset_mm,
-        },
-        cards: cards_for_project(conn, project_id)?,
-        created_at: loaded.created_at,
-        updated_at: loaded.updated_at,
+    Ok(ProjectSettings {
+        model: loaded.model,
+        dpi_targets: dpi_targets_from_text(&loaded.dpi_targets_text),
+        skip_existing: loaded.skip_existing,
+        tile_size: loaded.tile_size,
+        page_width_mm: loaded.page_width_mm,
+        page_height_mm: loaded.page_height_mm,
+        cols: loaded.cols,
+        rows: loaded.rows,
+        bleed_mm: loaded.bleed_mm,
+        spacing_x_mm: loaded.spacing_x_mm,
+        spacing_y_mm: loaded.spacing_y_mm,
+        offset_x_mm: loaded.offset_x_mm,
+        offset_y_mm: loaded.offset_y_mm,
+        guide_width_pt: loaded.guide_width_pt,
+        guide_length_mm: loaded.guide_length_mm,
+        export_dpi: loaded.export_dpi,
+        hide_card_guides_front: loaded.hide_card_guides_front,
+        hide_page_guides_front: loaded.hide_page_guides_front,
+        hide_card_guides_back: loaded.hide_card_guides_back,
+        hide_page_guides_back: loaded.hide_page_guides_back,
+        back_printing: loaded.back_printing,
+        back_faces_as_reverse: loaded.back_faces_as_reverse,
+        reverse_fill: loaded.reverse_fill,
+        page_order: loaded.page_order,
+        flip_edge: loaded.flip_edge,
+        back_offset_x_mm: loaded.back_offset_x_mm,
+        back_offset_y_mm: loaded.back_offset_y_mm,
+        back_image_id: loaded.back_image_id,
+        preferred_dpi: loaded.preferred_dpi,
+        preferred_model: loaded.preferred_model,
+        use_originals: loaded.use_originals,
+        preferred_lang: loaded.preferred_lang,
+        lang_any: loaded.lang_any,
+        sort_primary: loaded.sort_primary,
+        sort_descending: loaded.sort_descending,
+        cutter: loaded.cutter,
+        cutter_mark_style: loaded.cutter_mark_style,
+        cutter_orientation: loaded.cutter_orientation,
+        cutter_inset_mm: loaded.cutter_inset_mm,
+        hide_cutter_marks_front: loaded.hide_cutter_marks_front,
+        hide_cutter_marks_back: loaded.hide_cutter_marks_back,
+        export_image_format: loaded.export_image_format,
+        export_with_bleed: loaded.export_with_bleed,
+        export_bleed_mm: loaded.export_bleed_mm,
+        export_reverse_fill: loaded.export_reverse_fill,
+        export_back_faces_as_reverse: loaded.export_back_faces_as_reverse,
+        custom_upscale: loaded.custom_upscale,
+        import_art_source: loaded.import_art_source,
+        // Never None on the way out, so the frontend always has a
+        // number to show: unset means "the Card Guides' width".
+        page_guide_width_pt: Some(
+            loaded.page_guide_width_pt.unwrap_or(loaded.guide_width_pt),
+        ),
+        card_guide_color: loaded.card_guide_color,
+        page_guide_color: loaded.page_guide_color,
+        card_guide_line: loaded.card_guide_line,
+        page_guide_line: loaded.page_guide_line,
+        card_guide_corners: loaded.card_guide_corners,
+        corner_radius: loaded.corner_radius,
+        custom_corner_radius_mm: loaded.custom_corner_radius_mm,
+        card_guide_offset_mm: loaded.card_guide_offset_mm,
     })
 }
 
@@ -1422,15 +1659,16 @@ fn insert_project(conn: &Connection, name: &str) -> rusqlite::Result<i64> {
         )
         .optional()?
         .and_then(|v| v.parse::<i64>().ok());
-    // page_order is set explicitly rather than left to the column default:
-    // a database whose page_order column was added by a pre-rename build
-    // has DEFAULT 'interleaved' baked into its table definition, which the
-    // server no longer accepts. See migrate_page_order_naming().
+    // Every setting is written here, from ProjectSettings::default(), rather
+    // than left to a column default: the frontend writes its own defaults
+    // straight after, but a row is never without a full settings blob.
+    let settings = settings_to_json(&ProjectSettings::default())
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
     conn.execute(
-        "INSERT INTO projects (tag, name, import_decklist_text, back_image_id,
-                               page_order, created_at, updated_at)
-         VALUES (lower(hex(randomblob(16))), ?1, '', ?2, 'duplex', ?3, ?3)",
-        params![name, default_back, now],
+        "INSERT INTO projects (tag, name, import_decklist_text, settings, back_image_id,
+                               created_at, updated_at)
+         VALUES (lower(hex(randomblob(16))), ?1, '', ?2, ?3, ?4, ?4)",
+        params![name, settings, default_back, now],
     )?;
     Ok(conn.last_insert_rowid())
 }
@@ -1624,93 +1862,16 @@ fn update_project_row(
         // The CASE is the "never un-name" rule above, done in SQL so it
         // needs no read-modify-write of its own: for the Unnamed Project
         // `name` is already `''`, so keeping it is the same as writing it.
-        "UPDATE projects SET name = CASE WHEN ?1 <> '' THEN ?1 ELSE name END,
-         model = ?2, dpi_targets = ?3, skip_existing = ?4,
-         tile_size = ?5, page_width_mm = ?6, page_height_mm = ?7, cols = ?8, rows = ?9,
-         bleed_mm = ?10, spacing_x_mm = ?11, spacing_y_mm = ?12, offset_x_mm = ?13,
-         offset_y_mm = ?14, guide_width_pt = ?15, guide_length_mm = ?16, export_dpi = ?17,
-         preferred_dpi = ?18, preferred_model = ?19, use_originals = ?20,
-         preferred_lang = ?21, lang_any = ?22,
-         hide_card_guides_front = ?23, hide_page_guides_front = ?24,
-         hide_card_guides_back = ?25, hide_page_guides_back = ?26,
-         back_printing = ?27, back_faces_as_reverse = ?28, reverse_fill = ?29,
-         page_order = ?30, flip_edge = ?31, back_offset_x_mm = ?32,
-         back_offset_y_mm = ?33, back_image_id = ?34, sort_primary = ?37,
-         cutter = ?38, cutter_mark_style = ?39, cutter_orientation = ?40,
-         cutter_inset_mm = ?41, hide_cutter_marks_front = ?42,
-         hide_cutter_marks_back = ?43,
-         export_image_format = ?44, export_with_bleed = ?45, export_bleed_mm = ?46,
-         custom_upscale = ?47,
-         export_reverse_fill = ?48, export_back_faces_as_reverse = ?49,
-         import_art_source = ?50,
-         page_guide_width_pt = ?51, card_guide_color = ?52, page_guide_color = ?53,
-         card_guide_line = ?54, page_guide_line = ?55, card_guide_corners = ?56,
-         corner_radius = ?57, custom_corner_radius_mm = ?58,
-         sort_descending = ?59, card_guide_offset_mm = ?60,
-         updated_at = ?35
-         WHERE id = ?36",
-        params![
-            trimmed,
-            settings.model,
-            dpi_targets_to_text(&settings.dpi_targets),
-            settings.skip_existing,
-            settings.tile_size,
-            settings.page_width_mm,
-            settings.page_height_mm,
-            settings.cols,
-            settings.rows,
-            settings.bleed_mm,
-            settings.spacing_x_mm,
-            settings.spacing_y_mm,
-            settings.offset_x_mm,
-            settings.offset_y_mm,
-            settings.guide_width_pt,
-            settings.guide_length_mm,
-            settings.export_dpi,
-            settings.preferred_dpi,
-            settings.preferred_model,
-            settings.use_originals,
-            settings.preferred_lang,
-            settings.lang_any,
-            settings.hide_card_guides_front,
-            settings.hide_page_guides_front,
-            settings.hide_card_guides_back,
-            settings.hide_page_guides_back,
-            settings.back_printing,
-            settings.back_faces_as_reverse,
-            settings.reverse_fill,
-            settings.page_order,
-            settings.flip_edge,
-            settings.back_offset_x_mm,
-            settings.back_offset_y_mm,
-            settings.back_image_id,
-            now,
-            project_id,
-            settings.sort_primary,
-            settings.cutter,
-            settings.cutter_mark_style,
-            settings.cutter_orientation,
-            settings.cutter_inset_mm,
-            settings.hide_cutter_marks_front,
-            settings.hide_cutter_marks_back,
-            settings.export_image_format,
-            settings.export_with_bleed,
-            settings.export_bleed_mm,
-            settings.custom_upscale,
-            settings.export_reverse_fill,
-            settings.export_back_faces_as_reverse,
-            settings.import_art_source,
-            settings.page_guide_width_pt,
-            settings.card_guide_color,
-            settings.page_guide_color,
-            settings.card_guide_line,
-            settings.page_guide_line,
-            settings.card_guide_corners,
-            settings.corner_radius,
-            settings.custom_corner_radius_mm,
-            settings.sort_descending,
-            settings.card_guide_offset_mm,
-        ],
+        "UPDATE projects SET name = CASE WHEN :name <> '' THEN :name ELSE name END,
+                settings = :settings, back_image_id = :back_image_id, updated_at = :now
+         WHERE id = :id",
+        rusqlite::named_params! {
+            ":name": trimmed,
+            ":settings": settings_to_json(settings)?,
+            ":back_image_id": settings.back_image_id,
+            ":now": now,
+            ":id": project_id,
+        },
     )
     .map_err(|e| {
         if e.to_string().contains("UNIQUE") {
@@ -1786,13 +1947,7 @@ fn import_decklist_into(
     // resolution (server-side, local-corpus-first) can look for that
     // language instead of defaulting to English. scryfall_id stays NULL
     // until the post-import resolve pins each card to an exact printing.
-    let preferred_lang: String = tx
-        .query_row(
-            "SELECT preferred_lang FROM projects WHERE id = ?1",
-            params![project_id],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
+    let preferred_lang = project_settings(&tx, project_id)?.preferred_lang;
 
     let mut seen_keys: HashSet<String> = HashSet::new();
     let mut next_sort_order: i64 = 0;
@@ -3471,8 +3626,61 @@ fn settings_presets_key(kind: &str) -> Result<&'static str, String> {
     match kind {
         "pdf" => Ok("pdf_presets"),
         "zip" => Ok("zip_presets"),
+        "decklist" => Ok("decklist_presets"),
         other => Err(format!("unknown preset kind: {other}")),
     }
+}
+
+/// The copy of projects.db taken before its settings moved to JSON, while
+/// the file is still there. App Settings offers to delete it.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct SettingsBackupInfo {
+    pub path: String,
+    pub bytes: u64,
+}
+
+/// None once the backup is gone, however it went: a file the user deleted
+/// by hand also clears its key, so App Settings stops offering it.
+fn settings_backup_info_row(conn: &Connection) -> Result<Option<SettingsBackupInfo>, String> {
+    let Some(path) = read_app_setting(conn, SETTINGS_JSON_BACKUP_KEY)? else {
+        return Ok(None);
+    };
+    match std::fs::metadata(&path) {
+        Ok(meta) => Ok(Some(SettingsBackupInfo { path, bytes: meta.len() })),
+        Err(_) => {
+            forget_settings_backup(conn)?;
+            Ok(None)
+        }
+    }
+}
+
+fn forget_settings_backup(conn: &Connection) -> Result<(), String> {
+    conn.execute("DELETE FROM app_settings WHERE key = ?1", params![SETTINGS_JSON_BACKUP_KEY])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn delete_settings_backup_row(conn: &Connection) -> Result<(), String> {
+    if let Some(path) = read_app_setting(conn, SETTINGS_JSON_BACKUP_KEY)? {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("couldn't delete the backup: {e}")),
+        }
+    }
+    forget_settings_backup(conn)
+}
+
+#[tauri::command]
+pub fn get_settings_backup(app: AppHandle) -> Result<Option<SettingsBackupInfo>, String> {
+    let conn = open_db(&app)?;
+    settings_backup_info_row(&conn)
+}
+
+#[tauri::command]
+pub fn delete_settings_backup(app: AppHandle) -> Result<(), String> {
+    let conn = open_db(&app)?;
+    delete_settings_backup_row(&conn)
 }
 
 #[tauri::command]
@@ -3624,28 +3832,16 @@ pub fn remove_recent_host(app: AppHandle, host: String, port: u16) -> Result<Vec
 }
 
 /// Test-only helpers shared with sibling modules' tests (back_images.rs).
-/// A current database is SCHEMA plus the post-release column lists, so a
-/// hand-rolled CREATE TABLE in a test would drift from what ships.
+/// A current database is whatever prepare_db makes of an empty one (what
+/// open_db runs), so a hand-rolled CREATE TABLE in a test would drift from
+/// what ships.
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
 
     pub(crate) fn test_conn() -> Connection {
         let conn = Connection::open_in_memory().expect("open in-memory db");
-        conn.execute_batch(SCHEMA).expect("apply schema");
-        add_missing_columns(&conn, "projects", PROJECTS_ADDED_COLUMNS).expect("projects columns");
-        add_missing_columns(&conn, "project_cards", PROJECT_CARDS_ADDED_COLUMNS)
-            .expect("project_cards columns");
-        add_missing_columns(&conn, "custom_images", CUSTOM_IMAGES_ADDED_COLUMNS)
-            .expect("custom_images columns");
-        add_missing_columns(&conn, "back_images", BACK_IMAGES_ADDED_COLUMNS)
-            .expect("back_images columns");
-        add_missing_columns(&conn, "custom_images", crate::mpc_art::MPC_ADDED_COLUMNS)
-            .expect("custom_images mpc columns");
-        add_missing_columns(&conn, "back_images", crate::mpc_art::MPC_ADDED_COLUMNS)
-            .expect("back_images mpc columns");
-        add_missing_columns(&conn, "card_placements", CARD_PLACEMENTS_ADDED_COLUMNS)
-            .expect("card_placements columns");
+        prepare_db(&conn, None).expect("prepare db");
         conn
     }
 }
@@ -3956,12 +4152,8 @@ mod tests {
         // to produce: one row, whoever asks.
         let winner = Connection::open("file:race-test-db?mode=memory&cache=shared")
             .expect("open shared db");
-        winner.execute_batch(SCHEMA).expect("apply schema");
-        // Same two steps open_db() runs, in the same order — SCHEMA alone
-        // is only half a current database.
-        add_missing_columns(&winner, "projects", PROJECTS_ADDED_COLUMNS).expect("columns");
-        add_missing_columns(&winner, "project_cards", PROJECT_CARDS_ADDED_COLUMNS)
-            .expect("card columns");
+        // What open_db() runs — SCHEMA alone is only half a current database.
+        prepare_db(&winner, None).expect("prepare db");
         let loser = Connection::open("file:race-test-db?mode=memory&cache=shared")
             .expect("open second handle");
 
@@ -4617,26 +4809,6 @@ mod tests {
     }
 
     #[test]
-    fn retired_sort_names_become_manual() {
-        let conn = test_conn();
-        let id = get_or_create_unnamed_project_id(&conn).expect("create");
-        let other = create_project_row(&conn, "Other").expect("other").id;
-        let third = create_project_row(&conn, "Third").expect("third").id;
-        conn.execute("UPDATE projects SET sort_primary = 'Custom' WHERE id = ?1", params![id])
-            .expect("custom");
-        conn.execute("UPDATE projects SET sort_primary = '(none)' WHERE id = ?1", params![other])
-            .expect("none");
-        conn.execute("UPDATE projects SET sort_primary = 'Set' WHERE id = ?1", params![third])
-            .expect("set");
-        migrate_sort_naming(&conn).expect("migrate");
-        migrate_sort_naming(&conn).expect("migrate again");
-        let sort = |pid| load_project(&conn, pid).expect("load").settings.sort_primary;
-        assert_eq!(sort(id), "Manual");
-        assert_eq!(sort(other), "Manual");
-        assert_eq!(sort(third), "Set");
-    }
-
-    #[test]
     fn set_card_sort_data_backfills_by_printing_within_the_project() {
         let mut conn = test_conn();
         let id = get_or_create_unnamed_project_id(&conn).expect("create");
@@ -4880,7 +5052,10 @@ mod tests {
         let conn = test_conn();
         let pdf = settings_presets_key("pdf").expect("pdf");
         let zip = settings_presets_key("zip").expect("zip");
+        let decklist = settings_presets_key("decklist").expect("decklist");
         assert_ne!(pdf, zip);
+        assert_ne!(pdf, decklist);
+        assert_ne!(zip, decklist);
         assert_eq!(read_app_setting(&conn, pdf).expect("read"), None);
         write_app_setting(&conn, pdf, r#"{"version":1,"presets":[]}"#).expect("write");
         assert_eq!(
@@ -4888,11 +5063,12 @@ mod tests {
             Some(r#"{"version":1,"presets":[]}"#)
         );
         assert_eq!(read_app_setting(&conn, zip).expect("read"), None);
+        assert_eq!(read_app_setting(&conn, decklist).expect("read"), None);
     }
 
     #[test]
     fn settings_presets_reject_an_unknown_kind() {
-        assert!(settings_presets_key("decklist").is_err());
+        assert!(settings_presets_key("export").is_err());
         assert!(settings_presets_key("").is_err());
     }
 
@@ -5234,14 +5410,10 @@ mod tests {
         // while creating tables that didn't exist back then at all, like
         // app_settings and back_images. Skipping it here tested a database
         // shape the app never actually opens.
-        conn.execute_batch(SCHEMA).expect("current schema over the legacy one");
-
-        add_missing_columns(&conn, "projects", PROJECTS_ADDED_COLUMNS).expect("projects");
-        add_missing_columns(&conn, "project_cards", PROJECT_CARDS_ADDED_COLUMNS)
-            .expect("project_cards");
+        prepare_db(&conn, None).expect("current schema over the legacy one");
         // Idempotent: a second pass must be a no-op, not a duplicate-column
-        // error.
-        add_missing_columns(&conn, "projects", PROJECTS_ADDED_COLUMNS).expect("re-run");
+        // error or a second migration.
+        prepare_db(&conn, None).expect("re-run");
 
         let id = get_or_create_unnamed_project_id(&conn).expect("create");
         let loaded = load_project(&conn, id).expect("load through the new columns");
@@ -5581,5 +5753,309 @@ mod tests {
         assert_eq!(cards[1].scryfall_id.as_deref(), Some("bolt-id"));
         assert_eq!(cards[1].set_code.as_deref(), Some("clu"));
     }
-}
 
+    // --- Settings JSON migration (docs/adr/0013) ---------------------------
+
+    /// A database as a pre-JSON build left it: `projects` with every old
+    /// settings column, and the rest of the current schema around it.
+    fn legacy_conn() -> Connection {
+        let conn = Connection::open_in_memory().expect("open in-memory db");
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tag TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL UNIQUE,
+                import_decklist_text TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );",
+        )
+        .expect("legacy projects");
+        add_missing_columns(&conn, "projects", LEGACY_PROJECTS_COLUMNS).expect("legacy columns");
+        conn.execute_batch(SCHEMA).expect("the rest of the schema");
+        conn
+    }
+
+    fn legacy_project(conn: &Connection, name: &str) -> i64 {
+        conn.execute(
+            "INSERT INTO projects (tag, name, created_at, updated_at)
+             VALUES (lower(hex(randomblob(16))), ?1, '1', '1')",
+            params![name],
+        )
+        .expect("legacy insert");
+        conn.last_insert_rowid()
+    }
+
+    fn temp_backup_path(test: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir()
+            .join(format!("proxy-scaler-{test}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn legacy_projects_move_into_json_settings() {
+        let conn = legacy_conn();
+        let id = legacy_project(&conn, "Deck");
+        let plain = legacy_project(&conn, "");
+        let deleted = legacy_project(&conn, "Gone");
+        conn.execute("DELETE FROM projects WHERE id = ?1", params![deleted]).expect("delete");
+        conn.execute(
+            "UPDATE projects SET model = 'x4plus', dpi_targets = '600,1200', tile_size = 512,
+                 skip_existing = 0, custom_upscale = 'off', page_guide_width_pt = NULL,
+                 guide_width_pt = 0.5, sort_primary = 'Custom', page_order = 'interleaved',
+                 show_cut_lines = 0, back_image_id = 7, card_guide_offset_mm = 0.3,
+                 bleed_mm = 1.1, preferred_lang = 'ja', import_decklist_text = '1 Sol Ring'
+             WHERE id = ?1",
+            params![id],
+        )
+        .expect("legacy values");
+        conn.execute(
+            "UPDATE projects SET custom_upscale = 'native', page_guide_width_pt = 1.25,
+                 sort_primary = '(none)'
+             WHERE id = ?1",
+            params![plain],
+        )
+        .expect("legacy values");
+        let tag: String = conn
+            .query_row("SELECT tag FROM projects WHERE id = ?1", params![id], |r| r.get(0))
+            .expect("tag");
+
+        let backup = temp_backup_path("legacy-move");
+        prepare_db(&conn, Some(&backup)).expect("migrate");
+
+        let columns = table_columns(&conn, "projects").expect("columns");
+        let expected: HashSet<String> = [
+            "id", "tag", "name", "import_decklist_text", "settings", "back_image_id",
+            "created_at", "updated_at",
+        ]
+        .iter()
+        .map(|c| c.to_string())
+        .collect();
+        assert_eq!(columns, expected);
+        assert_eq!(user_version(&conn).expect("version"), SETTINGS_JSON_VERSION);
+        assert!(backup.exists(), "a backup is taken before migrating");
+        assert_eq!(
+            read_app_setting(&conn, SETTINGS_JSON_BACKUP_KEY).expect("read"),
+            Some(backup.to_string_lossy().to_string())
+        );
+
+        let loaded = load_project(&conn, id).expect("load");
+        assert_eq!(loaded.tag, tag);
+        assert_eq!(loaded.import_decklist_text, "1 Sol Ring");
+        let s = loaded.settings;
+        assert_eq!(s.model, "x4plus");
+        assert_eq!(s.dpi_targets, vec![600, 1200]);
+        assert_eq!(s.tile_size, 512);
+        assert!(!s.skip_existing);
+        assert_eq!(s.custom_upscale, "target", "a stored 'off' reads as 'target'");
+        assert_eq!(s.page_guide_width_pt, Some(0.5), "unset reads as the Card Guides' width");
+        assert_eq!(s.sort_primary, "Manual");
+        assert_eq!(s.page_order, "duplex");
+        assert!(s.hide_card_guides_front && s.hide_page_guides_front, "show_cut_lines = 0");
+        assert_eq!(s.back_image_id, Some(7));
+        assert_eq!(s.card_guide_offset_mm, 0.3);
+        assert_eq!(s.bleed_mm, 1.1);
+        assert_eq!(s.preferred_lang, "ja");
+
+        let other = load_project(&conn, plain).expect("load").settings;
+        assert_eq!(other.custom_upscale, "native");
+        assert_eq!(other.page_guide_width_pt, Some(1.25));
+        assert_eq!(other.sort_primary, "Manual");
+
+        // Ids keep counting past the deleted project's, as AUTOINCREMENT did.
+        let next = create_project_row(&conn, "New").expect("create").id;
+        assert!(next > deleted, "id {next} reused at or below the deleted {deleted}");
+
+        // Once only.
+        prepare_db(&conn, Some(&backup)).expect("re-open");
+        assert_eq!(load_project(&conn, id).expect("load").settings, s);
+        let _ = std::fs::remove_file(&backup);
+    }
+
+    // Regression: the bundled SQLite enforces foreign keys by default, so
+    // dropping the old table during the rebuild cascaded into project_cards
+    // and deleted every card (2026-12-10, on Dean's real database).
+    #[test]
+    fn cards_survive_the_migration() {
+        let conn = legacy_conn();
+        let id = legacy_project(&conn, "Deck");
+        let other = legacy_project(&conn, "Other");
+        for (project, line) in [(id, "1 Sol Ring"), (id, "2 Island"), (other, "1 Forest")] {
+            conn.execute(
+                "INSERT INTO project_cards (project_id, sort_order, original_import_line, name)
+                 VALUES (?1, 0, ?2, ?2)",
+                params![project, line],
+            )
+            .expect("card");
+        }
+        let fk_on: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).expect("pragma");
+        assert_eq!(fk_on, 1, "the test must run with foreign keys on, as the app does");
+
+        prepare_db(&conn, None).expect("migrate");
+
+        let count = |project: i64| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM project_cards WHERE project_id = ?1",
+                params![project],
+                |r| r.get(0),
+            )
+            .expect("count")
+        };
+        assert_eq!(count(id), 2);
+        assert_eq!(count(other), 1);
+        let fk_after: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).expect("pragma");
+        assert_eq!(fk_after, 1, "foreign keys are back on after the rebuild");
+        // Cascades still work against the rebuilt table.
+        conn.execute("DELETE FROM projects WHERE id = ?1", params![other]).expect("delete");
+        assert_eq!(count(other), 0);
+    }
+
+    #[test]
+    fn a_rebuild_that_would_lose_cards_rolls_back() {
+        let conn = legacy_conn();
+        let id = legacy_project(&conn, "Deck");
+        conn.execute(
+            "INSERT INTO project_cards (project_id, sort_order, original_import_line, name)
+             VALUES (?1, 0, '1 Sol Ring', 'Sol Ring')",
+            params![id],
+        )
+        .expect("card");
+        // Skips the foreign-keys switch on purpose: the guard must catch it.
+        let err = run_settings_json_migration(&conn).expect_err("must refuse");
+        assert!(err.contains("would have removed cards"), "{err}");
+        let cards: i64 =
+            conn.query_row("SELECT COUNT(*) FROM project_cards", [], |r| r.get(0)).expect("count");
+        assert_eq!(cards, 1);
+        assert!(table_columns(&conn, "projects").expect("columns").contains("tile_size"));
+        assert_eq!(user_version(&conn).expect("version"), 0);
+    }
+
+    #[test]
+    fn a_failed_migration_leaves_the_old_table_untouched() {
+        let conn = legacy_conn();
+        let id = legacy_project(&conn, "Deck");
+        // Text in an INTEGER column: SQLite keeps it, the column reader can't.
+        conn.execute("UPDATE projects SET tile_size = 'big' WHERE id = ?1", params![id])
+            .expect("bad value");
+
+        let err = prepare_db(&conn, None).expect_err("must fail");
+        assert!(err.contains("\"Deck\""), "names the project: {err}");
+        assert!(table_columns(&conn, "projects").expect("columns").contains("tile_size"));
+        assert!(!table_columns(&conn, "projects").expect("columns").contains("settings"));
+        assert_eq!(user_version(&conn).expect("version"), 0);
+        let tile: String = conn
+            .query_row("SELECT tile_size FROM projects WHERE id = ?1", params![id], |r| r.get(0))
+            .expect("row kept");
+        assert_eq!(tile, "big");
+    }
+
+    #[test]
+    fn an_empty_legacy_database_migrates_without_a_backup() {
+        let conn = legacy_conn();
+        let backup = temp_backup_path("empty-legacy");
+        prepare_db(&conn, Some(&backup)).expect("migrate");
+        assert!(!backup.exists());
+        assert_eq!(read_app_setting(&conn, SETTINGS_JSON_BACKUP_KEY).expect("read"), None);
+        assert!(table_columns(&conn, "projects").expect("columns").contains("settings"));
+        let id = create_project_row(&conn, "First").expect("create").id;
+        assert_eq!(load_project(&conn, id).expect("load").settings.model, "ultrasharp_v2");
+    }
+
+    #[test]
+    fn back_image_id_is_a_column_not_part_of_the_json() {
+        let conn = test_conn();
+        let id = create_project_row(&conn, "Deck").expect("create").id;
+        let settings = ProjectSettings { back_image_id: Some(3), ..ProjectSettings::default() };
+        update_project_row(&conn, id, "Deck", &settings).expect("save");
+        let (json, column): (String, Option<i64>) = conn
+            .query_row(
+                "SELECT settings, back_image_id FROM projects WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("row");
+        assert!(!json.contains("back_image_id"), "{json}");
+        assert_eq!(column, Some(3));
+        assert_eq!(load_project(&conn, id).expect("load").settings.back_image_id, Some(3));
+    }
+
+    #[test]
+    fn a_new_project_loads_the_default_settings() {
+        let conn = test_conn();
+        let id = create_project_row(&conn, "Deck").expect("create").id;
+        let expected = settings_from_json(
+            &settings_to_json(&ProjectSettings::default()).expect("json"),
+            None,
+        )
+        .expect("read back");
+        assert_eq!(load_project(&conn, id).expect("load").settings, expected);
+        assert_eq!(expected.page_order, "duplex");
+    }
+
+    #[test]
+    fn the_settings_backup_is_offered_until_deleted() {
+        let conn = legacy_conn();
+        legacy_project(&conn, "Deck");
+        let backup = temp_backup_path("offered-until-deleted");
+        prepare_db(&conn, Some(&backup)).expect("migrate");
+        let info = settings_backup_info_row(&conn).expect("info").expect("offered");
+        assert_eq!(info.path, backup.to_string_lossy());
+        assert!(info.bytes > 0);
+        delete_settings_backup_row(&conn).expect("delete");
+        assert!(!backup.exists());
+        assert_eq!(settings_backup_info_row(&conn).expect("info"), None);
+        // Deleting twice is fine.
+        delete_settings_backup_row(&conn).expect("delete again");
+    }
+
+    #[test]
+    fn a_backup_deleted_by_hand_stops_being_offered() {
+        let conn = legacy_conn();
+        legacy_project(&conn, "Deck");
+        let backup = temp_backup_path("deleted-by-hand");
+        prepare_db(&conn, Some(&backup)).expect("migrate");
+        std::fs::remove_file(&backup).expect("remove by hand");
+        assert_eq!(settings_backup_info_row(&conn).expect("info"), None);
+        assert_eq!(read_app_setting(&conn, SETTINGS_JSON_BACKUP_KEY).expect("read"), None);
+    }
+
+    #[test]
+    fn a_settings_blob_missing_fields_fills_them_from_the_defaults() {
+        let settings = settings_from_json(r#"{"model":"x4plus"}"#, None).expect("partial blob");
+        assert_eq!(settings.model, "x4plus");
+        assert_eq!(settings.dpi_targets, vec![1200]);
+        assert_eq!(settings.bleed_mm, 1.0);
+        assert!(settings.hide_card_guides_back);
+    }
+
+    /// Runs the migration on a copy of a real projects.db, which it changes:
+    /// `PROXY_SCALER_DB_COPY=/path/to/copy.db cargo test real_database -- --ignored`.
+    /// Every row is already checked against its old columns inside the
+    /// migration; this also loads each project afterwards.
+    #[test]
+    #[ignore]
+    fn real_database_copy_migrates() {
+        let path = std::env::var("PROXY_SCALER_DB_COPY").expect("PROXY_SCALER_DB_COPY");
+        let conn = Connection::open(&path).expect("open copy");
+        let before: i64 =
+            conn.query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0)).expect("count");
+        let cards = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM project_cards", [], |r| r.get(0)).expect("cards")
+        };
+        let cards_before = cards(&conn);
+        let backup = std::path::PathBuf::from(format!("{path}.backup"));
+        prepare_db(&conn, Some(&backup)).expect("migrate");
+        let ids: Vec<i64> = conn
+            .prepare("SELECT id FROM projects")
+            .and_then(|mut st| st.query_map([], |r| r.get(0))?.collect())
+            .expect("ids");
+        assert_eq!(ids.len() as i64, before);
+        assert_eq!(cards(&conn), cards_before, "every card survives");
+        for id in ids {
+            load_project(&conn, id).expect("load");
+        }
+        println!("migrated {before} projects, {cards_before} cards; backup {} bytes",
+                 std::fs::metadata(&backup).map(|m| m.len()).unwrap_or(0));
+    }
+}

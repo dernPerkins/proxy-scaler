@@ -27,6 +27,8 @@ export const PATCH_NOTES: PatchNotesEntry[] = [
     date: "December 2026",
     notes: [
       "Debug Mode - App Settings (the gear) can now write a log file to help track down problems. Pick a Log Level (Only Errors, or Everything for the full detail), restart the app, and Open Log Folder shows you the file to send.",
+      "Decklist Presets - save your upscale settings (model, DPIs, tile size, Skip Existing and Custom Upscale) as a preset on the Decklist tab, and pick one as the starting point for new projects, the same way PDF and ZIP presets work.",
+      "Project settings are now saved in a new format. Your projects are moved over automatically the first time this version opens them, and a copy of the old database is kept just in case. Once you're happy, you can delete it from App Settings (the gear).",
       "Fixed: on some Windows PCs the local server could crash a few seconds after launch, which left Update Card Database stuck at Import in Progress. The graphics card check now runs on its own, so a driver problem there can no longer take the server down with it.",
     ],
   },

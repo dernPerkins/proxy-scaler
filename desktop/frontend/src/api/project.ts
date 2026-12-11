@@ -3,6 +3,7 @@
 // project_store.rs — in-process, no network, no server-side project
 // concept at all any more. See ARCHITECTURE.md.
 import { invokeCommand } from "../tauri";
+import type { PresetKind } from "../settingsPresets";
 import type {
   BackImage,
   BackImageUsage,
@@ -47,6 +48,12 @@ export interface ProjectSummary {
   tag: string;
   name: string;
   updated_at: string;
+}
+
+/** The pre-JSON copy of the projects database, while it exists. */
+export interface SettingsBackupInfo {
+  path: string;
+  bytes: number;
 }
 
 export interface ProjectSettings {
@@ -601,12 +608,17 @@ export const projectApi = {
   setMpcCatalogPromptState: (json: string) =>
     invokeCommand<void>("set_mpc_catalog_prompt_state", { json }),
 
-  // The PDF / ZIP tabs' settings presets — one opaque JSON blob per tab
-  // (settingsPresets.ts owns the shape). Null until first written.
-  getSettingsPresets: (kind: "pdf" | "zip") =>
+  // The Decklist / PDF / ZIP tabs' settings presets — one opaque JSON blob
+  // per tab (settingsPresets.ts owns the shape). Null until first written.
+  getSettingsPresets: (kind: PresetKind) =>
     invokeCommand<string | null>("get_settings_presets", { kind }),
-  setSettingsPresets: (kind: "pdf" | "zip", json: string) =>
+  setSettingsPresets: (kind: PresetKind, json: string) =>
     invokeCommand<void>("set_settings_presets", { kind, json }),
+
+  // The copy of the projects database taken before project settings moved
+  // into one JSON column (docs/adr/0013). Null once it's gone.
+  getSettingsBackup: () => invokeCommand<SettingsBackupInfo | null>("get_settings_backup"),
+  deleteSettingsBackup: () => invokeCommand<void>("delete_settings_backup"),
 
   // The last-chosen import Language / All Languages / Art From, which a
   // new project starts from — one opaque JSON blob (importDefaults.ts owns

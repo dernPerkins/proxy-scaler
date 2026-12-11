@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useProject } from "../context/ProjectContext";
 import {
   BUILTIN_PRESET_ID,
+  PRESET_KIND_LABELS,
   pickPresetFields,
   presetHoldsSettings,
   type PresetKind,
@@ -12,7 +13,14 @@ import {
 import ConfirmDialog from "./ConfirmDialog";
 import ModalOverlay from "./ModalOverlay";
 
-// "PDF Presets" / "ZIP Presets", opened from the gear beside the preset
+/** What a preset of each kind saves, for the hint under the Save box. */
+const KIND_SAVES: Record<PresetKind, string> = {
+  decklist: " (model, DPIs, tile size, Skip Existing and Custom Upscale)",
+  pdf: " (layout, guides, back printing and cutter)",
+  zip: " (format and bleed)",
+};
+
+// "Decklist Presets" / "PDF Presets" / "ZIP Presets", opened from the gear beside the preset
 // dropdown. Master–detail: the presets in a table on the left, the
 // selected one's settings on the right (today its name and whether new
 // projects start from it).
@@ -54,7 +62,7 @@ export default function PresetManagerDialog({
   const [deleting, setDeleting] = useState<SettingsPreset | null>(null);
   const [newName, setNewName] = useState("");
   const tableRef = useRef<HTMLDivElement>(null);
-  const title = `${kind.toUpperCase()} Presets`;
+  const title = `${PRESET_KIND_LABELS[kind]} Presets`;
   const selected = all.find((p) => p.id === selectedId) ?? null;
 
   useEffect(() => {
@@ -167,9 +175,8 @@ export default function PresetManagerDialog({
               </button>
             </form>
             <p className="hint">
-              Saves this tab&apos;s current settings
-              {kind === "pdf" ? " (layout, guides, back printing and cutter)" : " (format and bleed)"}.
-              {" Presets do not save the Source Images related settings."}
+              Saves this tab&apos;s current settings{KIND_SAVES[kind]}.
+              {kind !== "decklist" && " Presets do not save the Source Images related settings."}
               {store.presets.length === 0 &&
                 " Your first preset becomes the starting point for new projects."}
             </p>

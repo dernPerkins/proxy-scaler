@@ -4,7 +4,12 @@ import { generationApi } from "../api/generation";
 import { projectApi, type CardPlacement, type CardSortData } from "../api/project";
 import { getConnectionMode, getProbedDevice, subscribeProbedDevice } from "../config";
 import { setProjectSnapshot } from "../syncCustoms";
-import { defaultPresetOverlay, pickPresetFields, presetQueryOptions } from "../settingsPresets";
+import {
+  defaultPresetOverlay,
+  PRESET_KINDS,
+  pickPresetFields,
+  presetQueryOptions,
+} from "../settingsPresets";
 import {
   importDefaultsOverlay,
   importDefaultsQueryOptions,
@@ -479,8 +484,8 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     setSettings(next);
   }
 
-  // What a new project starts from: the built-in defaults with the PDF
-  // and ZIP tabs' default presets laid over them (settingsPresets.ts), and
+  // What a new project starts from: the built-in defaults with the
+  // Decklist, PDF and ZIP tabs' default presets laid over them (settingsPresets.ts), and
   // the import choices the user last made (importDefaults.ts). Reads
   // caches prefetched on mount, so it can run inside the synchronous
   // createNew().
@@ -521,8 +526,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
         const row = await projectApi.getProject(unnamed.id);
         await projectApi.updateProject(unnamed.id, "", {
           ...row.settings,
-          ...pickPresetFields("pdf", settingsRef.current),
-          ...pickPresetFields("zip", settingsRef.current),
+          ...Object.assign({}, ...PRESET_KINDS.map((k) => pickPresetFields(k, settingsRef.current))),
           ...pickImportFields(settingsRef.current),
         });
       } catch {
@@ -1188,7 +1192,9 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     adoptProjectTag(null);
     setProjectName("");
     applySettings(newProjectSettings());
-    modelIsDefault.current = true;
+    // A default Decklist preset's model is a choice, not a guess for the
+    // device probe below to correct.
+    modelIsDefault.current = !("model" in defaultPresetOverlay(queryClient));
     setDecklistTextState("");
     setCards([]);
     setError(null);
@@ -1288,11 +1294,10 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   // afterward should never be silently overridden by this.
   useEffect(() => {
     let cancelled = false;
-    // Both preset stores and the last import choices, fetched up front so
+    // Every preset store and the last import choices, fetched up front so
     // createNew() can read them synchronously from the cache.
     const presetsLoaded = Promise.all([
-      queryClient.fetchQuery(presetQueryOptions("pdf")),
-      queryClient.fetchQuery(presetQueryOptions("zip")),
+      ...PRESET_KINDS.map((kind) => queryClient.fetchQuery(presetQueryOptions(kind))),
       queryClient.fetchQuery(importDefaultsQueryOptions()),
     ]).catch(() => undefined);
     // A launch that lands on a blank slate is a new project too, so it
@@ -1305,6 +1310,8 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       const overlay = { ...defaultPresetOverlay(queryClient), ...importDefaultsOverlay(queryClient) };
       if (Object.keys(overlay).length === 0) return;
       newRowOverlayPending.current = true;
+      // Same as createNew: a preset's model is not the probe's to replace.
+      if ("model" in overlay) modelIsDefault.current = false;
       applySettings({ ...settingsRef.current, ...overlay });
     }
     (async () => {

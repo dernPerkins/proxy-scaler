@@ -5,6 +5,7 @@ import type { ProjectSettings } from "../api/project";
 import {
   BUILTIN_PRESET_ID,
   matchingPresetId,
+  PRESET_KIND_LABELS,
   pickPresetFields,
   useSettingsPresets,
   type PresetKind,
@@ -38,7 +39,7 @@ function activePresetId(
   );
 }
 
-// The first thing in the PDF and ZIP sidebars: pick a preset for this
+// The first thing in the Decklist, PDF and ZIP sidebars: pick a preset for this
 // tab, or open the manager (the gear) to save, rename, delete, or choose
 // which one new projects start from.
 //
@@ -63,7 +64,7 @@ export default function PresetBar({ kind, tourId }: { kind: PresetKind; tourId: 
 
   const { presets, defaultId } = presetStore;
   const all = [builtinPreset(kind), ...presets];
-  const title = `${kind.toUpperCase()} Presets`;
+  const title = `${PRESET_KIND_LABELS[kind]} Presets`;
 
   function apply(id: string) {
     const preset = all.find((p) => p.id === id);
@@ -75,7 +76,7 @@ export default function PresetBar({ kind, tourId }: { kind: PresetKind; tourId: 
       <h3 style={{ marginBottom: 14 }}>Preset</h3>
       <div className="preset-row">
         <SelectMenu
-          ariaLabel={`${kind.toUpperCase()} preset`}
+          ariaLabel={`${PRESET_KIND_LABELS[kind]} preset`}
           options={all.map((p) => ({
             value: p.id,
             label:

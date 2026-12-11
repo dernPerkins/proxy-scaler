@@ -318,7 +318,8 @@ generation-server state.
 | `get_update_skipped_version` / `set_update_skipped_version` | The update prompt's "Skip this version" (`app_settings`) — suppresses exactly one release; the next one supersedes the skip by not matching it |
 | `get_update_check_enabled` / `set_update_check_enabled` | App Settings' "Check For Updates At Launch" (`app_settings`, default on) — the boot check is an unauthenticated request to the release host, so it gets an off switch |
 | `get_image_cache_enabled` / `set_image_cache_enabled` | App Settings' "Use Proxy Scaler Image Cache" (`app_settings`, default on) — the client's **image origin**, sent on every Generate-family request and thumbnail URL (`imageOrigin.ts`) |
-| `get_settings_presets` / `set_settings_presets` | The PDF and ZIP tabs' named settings presets and each tab's default for new projects (`app_settings` keys `pdf_presets` / `zip_presets`, one opaque JSON blob per tab owned by `settingsPresets.ts`). `kind` is `"pdf"` or `"zip"`; the two never mix |
+| `get_settings_presets` / `set_settings_presets` | The Decklist, PDF and ZIP tabs' named settings presets and each tab's default for new projects (`app_settings` keys `decklist_presets` / `pdf_presets` / `zip_presets`, one opaque JSON blob per tab owned by `settingsPresets.ts`). `kind` is `"decklist"`, `"pdf"` or `"zip"`; the kinds never mix |
+| `get_settings_backup` / `delete_settings_backup` | The copy of `projects.db` taken before project settings moved into one JSON column ([ADR-0013](./docs/adr/0013-project-settings-in-one-json-column.md)): its path and size while the file exists, and deleting it from App Settings |
 | `get_deck_view_mode` / `set_deck_view_mode` | The Decklist tab's card view, `"row"` or `"grid"` (`app_settings`, default rows) — how the deck is *read*, not what prints, so it is a user habit rather than a project setting (`deckViewMode.ts`, `components/DeckGrid.tsx`) |
 
 The update mechanism itself lives in `desktop/src-tauri/src/update.rs`
@@ -352,7 +353,10 @@ here: they carry the modal's answer back to the close handler and touch
 no project data.
 
 Project settings that live here: `model`, `dpi_targets`, `skip_existing`,
-`tile_size` — genuine per-project preferences. Deliberately **not**
+`tile_size` — genuine per-project preferences. All of a project's settings
+are stored together as JSON in `projects.settings`, with `back_image_id`
+in a column of its own; see
+[ADR-0013](./docs/adr/0013-project-settings-in-one-json-column.md). Deliberately **not**
 here: `output_dir`/`cache_dir`/`weights_dir`. Those are filesystem paths
 meaningful only on whichever machine is generating — a path valid on
 your Mac is meaningless against a Remote Linux host — and they aren't

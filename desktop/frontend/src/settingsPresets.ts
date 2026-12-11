@@ -1,12 +1,15 @@
-// Named settings presets for the PDF and ZIP tabs.
+// Named settings presets for the Decklist, PDF and ZIP tabs.
 //
-// A preset is a saved bundle of one tab's own settings — page size,
-// offsets, guides, back printing and cutter on the PDF tab; format and
-// bleed on the ZIP tab — that can be applied to the open project in one
-// pick. The two kinds are separate stores: a PDF preset never touches the
-// ZIP tab and vice versa. The settings the tabs share (Source images, Card
-// sorting) are left out of both on purpose, so applying a preset on one
-// tab can never change what the other shows.
+// A preset is a saved bundle of one tab's own settings — the upscale
+// settings (model, DPIs, tile size, Skip Existing, Custom Upscale) on the
+// Decklist tab; page size, offsets, guides, back printing and cutter on the
+// PDF tab; format and bleed on the ZIP tab — that can be applied to the open
+// project in one pick. The kinds are separate stores: a preset never touches
+// another tab. The settings the tabs share (Source images, Card sorting) are
+// left out of every kind on purpose, so applying a preset on one tab can
+// never change what another shows. So are the import Language / All
+// Languages / Art From choices, which importDefaults.ts already remembers
+// app-wide.
 //
 // One preset per kind can be the default, which is what a new project
 // starts from instead of the built-in defaults (ProjectContext::
@@ -21,7 +24,18 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tansta
 import { projectApi, type ProjectSettings } from "./api/project";
 import { isTauri } from "./tauri";
 
-export type PresetKind = "pdf" | "zip";
+export type PresetKind = "decklist" | "pdf" | "zip";
+
+/** Every kind, for code that handles them all (a new project's defaults,
+ *  the prefetch). */
+export const PRESET_KINDS: readonly PresetKind[] = ["decklist", "pdf", "zip"];
+
+/** How each kind is named in the preset bar and manager. */
+export const PRESET_KIND_LABELS: Record<PresetKind, string> = {
+  decklist: "Decklist",
+  pdf: "PDF",
+  zip: "ZIP",
+};
 
 /** The id "Default" goes by in the preset dropdown and manager. It isn't a
  *  stored preset: it is the tab's built-in values, i.e. no preset
@@ -47,6 +61,9 @@ type Validator = (v: unknown) => boolean;
 const isNumber: Validator = (v) => typeof v === "number" && Number.isFinite(v);
 const isBool: Validator = (v) => typeof v === "boolean";
 const isHexColor: Validator = (v) => typeof v === "string" && /^#[0-9A-Fa-f]{6}$/.test(v);
+const isNonEmptyString: Validator = (v) => typeof v === "string" && v.trim() !== "";
+const isPositiveIntArray: Validator = (v) =>
+  Array.isArray(v) && v.length > 0 && v.every((n) => Number.isInteger(n) && n > 0);
 const oneOf =
   (...values: string[]): Validator =>
   (v) => typeof v === "string" && values.includes(v);
@@ -55,6 +72,18 @@ const oneOf =
 // trusted. A value that fails (a blob from an older build, a hand edit) is
 // dropped rather than applied, so a bad preset can only do less, never
 // break the tab.
+// The model is any non-empty id: the server's list changes, and the model
+// picker already shows an id it doesn't offer as it is. A stored "off" for
+// Custom Upscale is left out: it has read as "target" since the upscale
+// buttons decide whether.
+const DECKLIST_FIELDS = {
+  model: isNonEmptyString,
+  dpi_targets: isPositiveIntArray,
+  tile_size: isNumber,
+  skip_existing: isBool,
+  custom_upscale: oneOf("target", "native"),
+} satisfies Partial<Record<keyof ProjectSettings, Validator>>;
+
 const PDF_FIELDS = {
   page_width_mm: isNumber,
   page_height_mm: isNumber,
@@ -105,6 +134,7 @@ const ZIP_FIELDS = {
 } satisfies Partial<Record<keyof ProjectSettings, Validator>>;
 
 const FIELDS: Record<PresetKind, Partial<Record<keyof ProjectSettings, Validator>>> = {
+  decklist: DECKLIST_FIELDS,
   pdf: PDF_FIELDS,
   zip: ZIP_FIELDS,
 };
@@ -158,6 +188,10 @@ function sameValue(a: unknown, b: unknown): boolean {
   // Within a hair, as matchPagePreset does: number inputs round-trip
   // through text and SQLite REAL, so exact float equality is too strict.
   if (typeof a === "number" && typeof b === "number") return Math.abs(a - b) < 0.005;
+  // The DPI list: the same DPIs in the same order.
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((v, i) => sameValue(v, b[i]));
+  }
   return a === b;
 }
 
@@ -205,13 +239,13 @@ export function presetQueryOptions(kind: PresetKind) {
   };
 }
 
-/** Both kinds' default presets merged into one patch — what a new project
+/** Every kind's default preset merged into one patch — what a new project
  *  lays over the built-in defaults. Reads the cache only (ProjectProvider
  *  prefetches it), so it can run inside synchronous createNew(); empty if
  *  nothing has loaded or no default is set. */
 export function defaultPresetOverlay(queryClient: QueryClient): Partial<ProjectSettings> {
   let overlay: Partial<ProjectSettings> = {};
-  for (const kind of ["pdf", "zip"] as const) {
+  for (const kind of PRESET_KINDS) {
     const store = queryClient.getQueryData<PresetStore>(presetQueryKey(kind));
     const preset = store?.presets.find((p) => p.id === store.default_id);
     if (preset) overlay = { ...overlay, ...preset.settings };

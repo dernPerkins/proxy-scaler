@@ -13,6 +13,7 @@ import {
   setDebugLogLevel,
   setDebugMode,
 } from "../debugLog";
+import { projectApi, type SettingsBackupInfo } from "../api/project";
 import { useImageCacheSetting } from "../imageOrigin";
 import { isTauri } from "../tauri";
 import { getUpdateCheckEnabled, setUpdateCheckEnabled } from "../update";
@@ -156,6 +157,52 @@ function DebugModeToggle() {
   );
 }
 
+// The copy of the projects database the app took before it moved project
+// settings into one JSON column (docs/adr/0013). Every project was checked
+// against the old columns before that change was saved, so the copy is only
+// a just-in-case: kept until the user deletes it here, and shown only while
+// it exists, so there's nothing on screen once it's gone.
+function SettingsBackupRow() {
+  const [backup, setBackup] = useState<SettingsBackupInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isTauri()) return;
+    projectApi
+      .getSettingsBackup()
+      .then(setBackup)
+      .catch(() => setBackup(null));
+  }, []);
+  if (!backup) return null;
+  const size =
+    backup.bytes < 1024 * 1024
+      ? `${Math.max(1, Math.round(backup.bytes / 1024))} KB`
+      : `${(backup.bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return (
+    <div className="field">
+      <span>Pre-Upgrade Backup · {size}</span>
+      <p className="hint">
+        A copy of your projects from before this version changed how project settings are saved.
+        Every project was checked against it during the upgrade, so it is safe to delete.
+      </p>
+      <div>
+        <button
+          className="btn-sm"
+          onClick={() => {
+            setError(null);
+            projectApi
+              .deleteSettingsBackup()
+              .then(() => setBackup(null))
+              .catch((err: unknown) => setError(String(err)));
+          }}
+        >
+          Delete Backup
+        </button>
+      </div>
+      {error && <p className="error-text">{error}</p>}
+    </div>
+  );
+}
+
 export default function AppSettingsModal({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -183,6 +230,7 @@ export default function AppSettingsModal({ onClose }: { onClose: () => void }) {
           <UpdateCheckToggle />
           <ImageCacheToggle />
           <DebugModeToggle />
+          <SettingsBackupRow />
         </div>
       </div>
     </ModalOverlay>

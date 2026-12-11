@@ -31,7 +31,9 @@ serde = { version = "1", features = ["derive"] }
 # Parsing the update manifest (update.rs) — reqwest is built without its
 # "json" feature here, so the body is read as bytes and fed to serde_json
 # directly. Already in the dependency tree via tauri itself.
-serde_json = "1"
+# float_roundtrip: project settings are stored as JSON (project_store.rs), and
+# a millimetre value must read back bit-for-bit, not to the nearest ULP.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 # Downloads are fetched here in Rust, never in the webview — see
 # main.rs::download_to_file for why. rustls rather than the default
 # native-tls so this doesn't need a system OpenSSL to build.
