@@ -4,6 +4,7 @@ import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@ta
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import PatchNotesPrompt from "./components/PatchNotesPrompt";
+import ScreenCorners from "./components/ScreenCorners";
 import TrueFullScreenPrompt from "./components/TrueFullScreenPrompt";
 import UpdatePrompt from "./components/UpdatePrompt";
 import ConnectGate from "./ConnectGate";
@@ -63,6 +64,9 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
             is picked, and the warning touches only Tauri commands.
             Renders nothing until Rust asks for it. */}
         <TrueFullScreenPrompt />
+        {/* True Full Screen's rounded screen corners, here so they cover
+            every screen the mode can be entered from. */}
+        <ScreenCorners />
         <ConnectGate>
           <BrowserRouter>
             <App />

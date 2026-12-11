@@ -20,14 +20,23 @@
 //! on a screen without one) so the tab bar can grow to meet the camera
 //! housing — see the `true-full-screen` event and `html.notch-full-screen`
 //! in styles.css.
+//!
+//! It's also told the outline of the screen itself (`screen_outline`), so
+//! the page can be cut to the display's rounded corners instead of running
+//! square into them — see ScreenCorners.tsx.
 
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, NSObjectProtocol};
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSApplicationPresentationOptions, NSView, NSWindow};
+use objc2::runtime::{AnyClass, NSObject, NSObjectProtocol};
+use objc2::{msg_send, sel, MainThreadMarker};
+use objc2_app_kit::{
+    NSApplication, NSApplicationPresentationOptions, NSBezierPath, NSBezierPathElement, NSScreen,
+    NSView, NSWindow,
+};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuEvent, MenuItem, MenuItemKind};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Wry};
@@ -49,19 +58,37 @@ struct TrueFullScreenMenu {
     /// Tauri can't report simple full screen (`is_fullscreen` only reflects
     /// native), so it's tracked here. Only this module enters or leaves it.
     active: AtomicBool,
-    /// The notch height in points, as f64 bits, captured on entry.
+    /// The notch height in points, as f64 bits, captured likewise.
     notch_inset: AtomicU64,
+    /// The screen's outline, captured on entry and on resize (None while
+    /// off).
+    screen_outline: Mutex<Option<ScreenOutline>>,
     /// Whether the item is currently enabled, so the frequent Resized
     /// events only touch the menu when that actually changes.
     enabled: AtomicBool,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrueFullScreen {
     active: bool,
     /// Height of the camera housing in CSS px; 0 when the screen has none.
     notch_inset: f64,
+    /// The display's own shape, when macOS knows one (see `screen_outline`).
+    screen_outline: Option<ScreenOutline>,
+}
+
+/// The edge of the display panel, rounded corners included, as an SVG path
+/// in a `width` x `height` box (points = CSS px, origin top left).
+#[derive(Clone, PartialEq, Debug, Serialize)]
+pub struct ScreenOutline {
+    width: f64,
+    height: f64,
+    path: String,
+    /// How far each corner's curve runs along the edges, from the corner of
+    /// the screen: top left, top right, bottom right, bottom left. 0 for a
+    /// square corner.
+    corners: [f64; 4],
 }
 
 /// Tauri's default menu with our item added to its View submenu. Called
@@ -83,6 +110,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             item,
             active: AtomicBool::new(false),
             notch_inset: AtomicU64::new(0f64.to_bits()),
+            screen_outline: Mutex::new(None),
             enabled: AtomicBool::new(true),
         });
         app.on_menu_event(on_menu_event);
@@ -98,7 +126,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
 pub fn get_true_full_screen(app: AppHandle) -> TrueFullScreen {
     match app.try_state::<TrueFullScreenMenu>() {
         Some(state) => snapshot(&state),
-        None => TrueFullScreen { active: false, notch_inset: 0.0 },
+        None => TrueFullScreen { active: false, notch_inset: 0.0, screen_outline: None },
     }
 }
 
@@ -111,6 +139,21 @@ pub fn refresh(app: &AppHandle) {
     let enabled = !window.is_fullscreen().unwrap_or(false);
     if state.enabled.swap(enabled, Ordering::SeqCst) != enabled {
         let _ = state.item.set_enabled(enabled);
+    }
+    // A resize while true full screen is on means the screen under the
+    // window changed (another resolution, or another display), so what was
+    // captured on entry may be for the wrong panel.
+    if state.active.load(Ordering::SeqCst) {
+        let inset = notch_inset(&window);
+        let outline = screen_outline(&window);
+        let Ok(mut slot) = state.screen_outline.lock() else { return };
+        let stale = *slot != outline
+            || state.notch_inset.swap(inset.to_bits(), Ordering::SeqCst) != inset.to_bits();
+        *slot = outline;
+        drop(slot);
+        if stale {
+            let _ = window.emit(EVENT, snapshot(&state));
+        }
     }
 }
 
@@ -174,6 +217,10 @@ fn set_active(app: &AppHandle, enter: bool) {
     state.active.store(enter, Ordering::SeqCst);
     let inset = if enter { notch_inset(&window) } else { 0.0 };
     state.notch_inset.store(inset.to_bits(), Ordering::SeqCst);
+    let outline = if enter { screen_outline(&window) } else { None };
+    if let Ok(mut slot) = state.screen_outline.lock() {
+        *slot = outline;
+    }
     // Leaving puts the title bar back on the main dispatch queue (tao's
     // set_style_mask_async), so queue behind it there, for both directions.
     let for_rearm = window.clone();
@@ -257,6 +304,7 @@ fn snapshot(state: &TrueFullScreenMenu) -> TrueFullScreen {
     TrueFullScreen {
         active: state.active.load(Ordering::SeqCst),
         notch_inset: f64::from_bits(state.notch_inset.load(Ordering::SeqCst)),
+        screen_outline: state.screen_outline.lock().ok().and_then(|slot| slot.clone()),
     }
 }
 
@@ -269,4 +317,225 @@ fn notch_inset(window: &WebviewWindow) -> f64 {
     // on the main thread (menu event handlers are dispatched there).
     let ns_window = unsafe { &*(ptr as *const NSWindow) };
     ns_window.screen().map(|s| s.safeAreaInsets().top).unwrap_or(0.0)
+}
+
+/// The outline of the window's screen, for cutting the page to the
+/// display's rounded corners. None on a screen with square corners.
+///
+/// macOS has no public API for a display's corners (checked against the
+/// macOS 26 SDK and at runtime on macOS 27, 2026-12-10), but AppKit keeps
+/// the panel's exact outline for its own use — it's what rounds the bottom
+/// of a native full screen window — as `-[NSScreen bezelPath]`, an
+/// NSBezierPath in the screen's own coordinates. That selector isn't in the
+/// headers, so it's asked for defensively: a system without it, or one
+/// that answers with something else, gives None and the page stays square.
+///
+/// Nothing here knows any particular Mac: the shape, which corners are
+/// round and how far each curve runs all come from that path, so a model
+/// with a different panel is whatever macOS says it is.
+fn screen_outline(window: &WebviewWindow) -> Option<ScreenOutline> {
+    let ptr = window.ns_window().ok()?;
+    // SAFETY: as in notch_inset.
+    let ns_window = unsafe { &*(ptr as *const NSWindow) };
+    let screen = ns_window.screen()?;
+    let bezel = bezel_path(&screen)?;
+    let frame = screen.frame();
+    let height = frame.size.height;
+
+    let mut segments = Vec::new();
+    // Only a buffer for the element's points; NSPoint isn't nameable here
+    // without another crate.
+    let mut points = [frame.origin; 3];
+    for index in 0..bezel.elementCount() {
+        // SAFETY: `points` holds three points, the most an element has.
+        let element = unsafe { bezel.elementAtIndex_associatedPoints(index, points.as_mut_ptr()) };
+        // AppKit's y runs up from the bottom edge; SVG's runs down.
+        let at = |i: usize| (points[i].x, height - points[i].y);
+        segments.push(match element {
+            NSBezierPathElement::MoveTo => Segment::Move(at(0)),
+            NSBezierPathElement::LineTo => Segment::Line(at(0)),
+            NSBezierPathElement::CubicCurveTo => Segment::Cubic(at(0), at(1), at(2)),
+            NSBezierPathElement::QuadraticCurveTo => Segment::Quad(at(0), at(1)),
+            _ => Segment::Close,
+        });
+    }
+    outline_from(&segments, frame.size.width, height)
+}
+
+type Point = (f64, f64);
+
+/// One element of the bezel path, in SVG coordinates (origin top left).
+#[derive(Clone, Copy)]
+enum Segment {
+    Move(Point),
+    Line(Point),
+    Quad(Point, Point),
+    Cubic(Point, Point, Point),
+    Close,
+}
+
+/// One closed shape out of the bezel path.
+#[derive(Default)]
+struct Subpath {
+    svg: String,
+    curved: bool,
+    /// Both ends of every straight run, for finding where the curves stop.
+    line_ends: Vec<Point>,
+    /// Bounding box: (min, max).
+    bounds: Option<(Point, Point)>,
+}
+
+impl Subpath {
+    fn area(&self) -> f64 {
+        self.bounds.map_or(0.0, |(min, max)| (max.0 - min.0) * (max.1 - min.1))
+    }
+}
+
+/// The path carries one subpath per shape (on a MacBook Pro the panel, then
+/// the camera housing); the largest is the panel. A panel with no curve in
+/// it has square corners and nothing to match, so that's None.
+fn outline_from(segments: &[Segment], width: f64, height: f64) -> Option<ScreenOutline> {
+    let mut subpaths: Vec<Subpath> = Vec::new();
+    let (mut start, mut current) = ((0.0, 0.0), (0.0, 0.0));
+    for &segment in segments {
+        if matches!(segment, Segment::Move(_)) || subpaths.is_empty() {
+            subpaths.push(Subpath::default());
+        }
+        let sub = subpaths.last_mut()?;
+        let (command, points): (char, &[Point]) = match &segment {
+            Segment::Move(p) => ('M', std::slice::from_ref(p)),
+            Segment::Line(p) => ('L', std::slice::from_ref(p)),
+            Segment::Quad(c, p) => ('Q', &[*c, *p]),
+            Segment::Cubic(a, b, p) => ('C', &[*a, *b, *p]),
+            Segment::Close => ('Z', &[]),
+        };
+        sub.svg.push(command);
+        for &(x, y) in points {
+            let _ = write!(sub.svg, "{x:.2} {y:.2} ");
+            let (min, max) = sub.bounds.get_or_insert(((x, y), (x, y)));
+            *min = (min.0.min(x), min.1.min(y));
+            *max = (max.0.max(x), max.1.max(y));
+        }
+        match segment {
+            Segment::Move(p) => (start, current) = (p, p),
+            Segment::Line(p) => {
+                sub.line_ends.extend([current, p]);
+                current = p;
+            }
+            Segment::Quad(_, p) | Segment::Cubic(_, _, p) => {
+                sub.curved = true;
+                current = p;
+            }
+            // Closing draws the last straight run back to the start.
+            Segment::Close => {
+                if current != start {
+                    sub.line_ends.extend([current, start]);
+                }
+                current = start;
+            }
+        }
+    }
+    let panel = subpaths.into_iter().max_by(|a, b| a.area().total_cmp(&b.area()))?;
+    if !panel.curved {
+        return None;
+    }
+    // How far a corner's curve runs: from the corner of the screen to the
+    // nearest end of a straight run. 0 where two straight edges meet in the
+    // corner itself, i.e. that corner is square.
+    let reach = |corner: Point| {
+        let nearest = panel
+            .line_ends
+            .iter()
+            .map(|p| (p.0 - corner.0).abs().max((p.1 - corner.1).abs()))
+            .fold(f64::INFINITY, f64::min);
+        if nearest.is_finite() { (nearest * 100.0).round() / 100.0 } else { 0.0 }
+    };
+    Some(ScreenOutline {
+        width,
+        height,
+        path: panel.svg,
+        corners: [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)].map(reach),
+    })
+}
+
+fn bezel_path(screen: &NSScreen) -> Option<Retained<NSBezierPath>> {
+    if !screen.respondsToSelector(sel!(bezelPath)) {
+        return None;
+    }
+    // SAFETY: the selector exists, takes nothing and returns an object (or
+    // nil); what kind of object is checked by the downcast.
+    let object: Option<Retained<NSObject>> = unsafe { msg_send![screen, bezelPath] };
+    object?.downcast::<NSBezierPath>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `w` x `h` panel whose corners (top left, top right, bottom right,
+    /// bottom left) curve over `r[i]`; 0 leaves that corner square.
+    fn panel(w: f64, h: f64, r: [f64; 4]) -> Vec<Segment> {
+        let mut out = vec![Segment::Move((r[0], 0.0)), Segment::Line((w - r[1], 0.0))];
+        let mut corner = |radius: f64, at: Point, to: Point| {
+            if radius > 0.0 {
+                out.push(Segment::Cubic(at, at, to));
+            }
+            out.push(Segment::Line(to));
+        };
+        corner(r[1], (w, 0.0), (w, r[1]));
+        corner(0.0, (w, h - r[2]), (w, h - r[2]));
+        corner(r[2], (w, h), (w - r[2], h));
+        corner(0.0, (r[3], h), (r[3], h));
+        corner(r[3], (0.0, h), (0.0, h - r[3]));
+        corner(0.0, (0.0, r[0]), (0.0, r[0]));
+        corner(r[0], (0.0, 0.0), (r[0], 0.0));
+        out.push(Segment::Close);
+        out
+    }
+
+    #[test]
+    fn a_square_cornered_screen_has_no_outline() {
+        // MacBook Air M1, 13" MacBook Pro, most external displays.
+        assert_eq!(outline_from(&panel(1440.0, 900.0, [0.0; 4]), 1440.0, 900.0), None);
+        // AppKit's own rectangle: four points and a close.
+        let rect = [
+            Segment::Move((0.0, 0.0)),
+            Segment::Line((1440.0, 0.0)),
+            Segment::Line((1440.0, 900.0)),
+            Segment::Line((0.0, 900.0)),
+            Segment::Close,
+        ];
+        assert_eq!(outline_from(&rect, 1440.0, 900.0), None);
+        assert_eq!(outline_from(&[], 1440.0, 900.0), None);
+    }
+
+    #[test]
+    fn only_the_round_corners_are_reported() {
+        // Notched MacBook Air and 2021-2025 MacBook Pro: round at the top,
+        // square at the bottom.
+        let outline = outline_from(&panel(1512.0, 982.0, [10.0, 10.0, 0.0, 0.0]), 1512.0, 982.0);
+        assert_eq!(outline.unwrap().corners, [10.0, 10.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn each_corner_reports_its_own_reach() {
+        let outline = outline_from(&panel(1512.0, 993.0, [57.47; 4]), 1512.0, 993.0).unwrap();
+        assert_eq!(outline.corners, [57.47; 4]);
+        assert!(outline.path.starts_with("M57.47 0.00 L1454.53 0.00 C"));
+        assert!(outline.path.ends_with('Z'));
+    }
+
+    #[test]
+    fn the_panel_is_the_largest_shape_whatever_the_order() {
+        // The camera housing: a small all-curve shape, listed first here.
+        let mut segments = vec![
+            Segment::Move((726.0, 8.0)),
+            Segment::Cubic((726.0, 40.0), (786.0, 40.0), (786.0, 8.0)),
+            Segment::Close,
+        ];
+        segments.extend(panel(1512.0, 993.0, [57.47; 4]));
+        let outline = outline_from(&segments, 1512.0, 993.0).unwrap();
+        assert!(outline.path.starts_with("M57.47 0.00"));
+        assert_eq!(outline.corners, [57.47; 4]);
+    }
 }

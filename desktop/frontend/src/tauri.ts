@@ -208,6 +208,21 @@ export interface TrueFullScreen {
   active: boolean;
   /** Camera housing height in CSS px; 0 on a screen without a notch. */
   notchInset: number;
+  /** The display's own shape; null when macOS doesn't give one or the
+      screen's corners are square. */
+  screenOutline: ScreenOutline | null;
+}
+
+/** The edge of the display panel, rounded corners included: an SVG path in
+    a width x height box of CSS px (ScreenCorners.tsx). */
+export interface ScreenOutline {
+  width: number;
+  height: number;
+  path: string;
+  /** How far each corner's curve runs along the edges from the corner of
+      the screen: top left, top right, bottom right, bottom left. 0 for a
+      square corner. */
+  corners: [number, number, number, number];
 }
 
 /** Current state, for a webview that loads while it's already on. Null
