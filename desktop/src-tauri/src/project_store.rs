@@ -3381,6 +3381,34 @@ pub fn set_cutter_inset_unit(app: AppHandle, unit: String) -> Result<(), String>
     write_cutter_inset_unit(&conn, &unit)
 }
 
+// --- Export plugins switched off per export tab -----------------------------
+//
+// Same app_settings idiom; the key, format and validation live in
+// export_plugins.rs. Absent means none switched off.
+
+fn read_disabled_plugins(conn: &Connection, target: &str) -> Result<Vec<String>, String> {
+    let key = crate::export_plugins::settings_key(target)?;
+    Ok(crate::export_plugins::parse_ids(read_app_setting(conn, &key)?.as_deref()))
+}
+
+fn write_disabled_plugins(conn: &Connection, target: &str, ids: Vec<String>) -> Result<(), String> {
+    let key = crate::export_plugins::settings_key(target)?;
+    let ids = crate::export_plugins::normalize_ids(ids);
+    write_app_setting(conn, &key, &crate::export_plugins::serialize_ids(&ids))
+}
+
+#[tauri::command]
+pub fn get_disabled_plugins(app: AppHandle, target: String) -> Result<Vec<String>, String> {
+    let conn = open_db(&app)?;
+    read_disabled_plugins(&conn, &target)
+}
+
+#[tauri::command]
+pub fn set_disabled_plugins(app: AppHandle, target: String, ids: Vec<String>) -> Result<(), String> {
+    let conn = open_db(&app)?;
+    write_disabled_plugins(&conn, &target, ids)
+}
+
 // --- The boot card-database offer's "Don't ask again" ----------------------
 //
 // CardDbPrompt.tsx offers the corpus download on launch when none is
@@ -5189,6 +5217,23 @@ mod tests {
         assert_eq!(settings.cutter_inset_mm, 10.0);
         assert!(!settings.hide_cutter_marks_front);
         assert!(settings.hide_cutter_marks_back);
+    }
+
+    #[test]
+    fn disabled_plugins_are_stored_per_export_tab() {
+        let conn = test_conn();
+        assert!(read_disabled_plugins(&conn, "pdf").expect("default").is_empty());
+        write_disabled_plugins(&conn, "zip", vec!["levels".into(), "levels".into(), " cmyk ".into()])
+            .expect("set zip");
+        assert!(read_disabled_plugins(&conn, "pdf").expect("pdf").is_empty());
+        assert_eq!(
+            read_disabled_plugins(&conn, "zip").expect("zip"),
+            vec!["levels".to_string(), "cmyk".to_string()]
+        );
+        write_disabled_plugins(&conn, "zip", vec![]).expect("clear");
+        assert!(read_disabled_plugins(&conn, "zip").expect("cleared").is_empty());
+        assert!(write_disabled_plugins(&conn, "preview", vec![]).is_err());
+        assert!(read_disabled_plugins(&conn, "preview").is_err());
     }
 
     #[test]

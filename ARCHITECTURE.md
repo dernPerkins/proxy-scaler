@@ -317,6 +317,7 @@ generation-server state.
 | `list_recent_hosts` / `add_recent_host` / `remove_recent_host` | Remembered Remote address+port pairs for the connection screens (`app_settings`) |
 | `get_update_skipped_version` / `set_update_skipped_version` | The update prompt's "Skip this version" (`app_settings`) — suppresses exactly one release; the next one supersedes the skip by not matching it |
 | `get_update_check_enabled` / `set_update_check_enabled` | App Settings' "Check For Updates At Launch" (`app_settings`, default on) — the boot check is an unauthenticated request to the release host, so it gets an off switch |
+| `get_disabled_plugins` / `set_disabled_plugins` | The export plugins (GET /api/plugins `id`s) the PDF or ZIP tab switches off, per `target` (`app_settings`, a JSON id list; key and validation in `export_plugins.rs`). App-wide, not project data: a colour correction belongs to the printer. Sent as `disabled_plugins` on that tab's export requests |
 | `get_image_cache_enabled` / `set_image_cache_enabled` | App Settings' "Use Proxy Scaler Image Cache" (`app_settings`, default on) — the client's **image origin**, sent on every Generate-family request and thumbnail URL (`imageOrigin.ts`) |
 | `get_settings_presets` / `set_settings_presets` | The Decklist, PDF and ZIP tabs' named settings presets and each tab's default for new projects (`app_settings` keys `decklist_presets` / `pdf_presets` / `zip_presets`, one opaque JSON blob per tab owned by `settingsPresets.ts`). `kind` is `"decklist"`, `"pdf"` or `"zip"`; the kinds never mix |
 | `get_settings_backup` / `delete_settings_backup` | The copy of `projects.db` taken before project settings moved into one JSON column ([ADR-0013](./docs/adr/0013-project-settings-in-one-json-column.md)): its path and size while the file exists, and deleting it from App Settings |
@@ -369,6 +370,17 @@ read-only with an open-in-file-manager action (local server, `main.rs`'s
 the directory (remote server, `main.rs`'s `open_remote_terminal` —
 deliberately not an `sftp://` URL handed to the OS, whose scheme handler
 is a lottery: VLC commonly claims it on Linux).
+
+Export plugins follow the same local/remote split. The server reports its
+plugins folder in `GET /api/plugins` but has no way to receive a plugin,
+since it has no authentication and a plugin is arbitrary code. With a
+server on this machine (Local mode, or a loopback "remote"), the client
+installs one itself: `main.rs`'s `pick_plugin_file` opens the file dialog,
+and `install_plugin` copies the file into that folder through
+`export_plugins.rs`. The copy goes to a dot-named temp file first and is
+then renamed, so a reload never imports half a file. An existing name is
+replaced only on a second call with `overwrite`. For a server elsewhere,
+the Plugins section offers only Open folder (an SSH terminal) and Reload.
 
 **Back Library** (`desktop/src-tauri/src/back_images.rs`):
 `list_back_images`, `add_back_image`, `set_back_image_label`,
@@ -462,7 +474,7 @@ string, not a database relationship.
 | `POST /api/export/zip/preview` | The numbers behind the ZIP tab: both formats' file counts, `missing` / `missing_at_dpi` (same semantics as the PDF preview), and how many tcgplaytest backs would need the Selected Back |
 | `GET /api/models` | Enumerate upscale models with their runtime (`backend`: `torch` \| `ncnn` \| `onnx`), the dropdown header they sit under (`group`), the badge text (`short_label`), and every model's GPU VRAM tiers (`tile_presets`, whose `tile` the client writes into the existing `tile_size` setting) |
 | `GET /api/paths` | Absolute resolved output/cache/weights dirs on the generation machine (fixed relative names resolved against the server's cwd) |
-| `GET /api/plugins` | The export plugins this server runs (`proxy_scaler/plugins.py`): name, source file, hooks, plus every plugin that failed to load and why. Read-only — plugins are files put in the data directory's `plugins/` on the generation machine, never sent over the API |
+| `GET /api/plugins` | The export plugins this server runs (`proxy_scaler/plugins.py`): stable `id` (file name without `.py`), name, source file, hooks, plus every plugin that failed to load and why, and the plugins folder. A PDF or ZIP request's `disabled_plugins` (ids) switches plugins off for that one export. Read-only — plugins are files put in the data directory's `plugins/` on the generation machine, never sent over the API |
 | `POST /api/plugins/reload` | Re-scan and re-import the plugins directory, so an edited script applies without a restart. An export already running keeps the registry it started with |
 | `POST /api/generated-data/clear` | Wipe output/cache dirs on the generation machine. Back Images are **not** touched: they live in `backs/`, a sibling of both, so the exemption is a property of where the files are rather than a condition anyone has to remember |
 | `POST /api/tags/{project_tag}/discard` | Forget a thrown-away session (Back Images are exempt — the library is app-global, so a discarded tag has no claim on them): cancel that tag's pending tasks + drop its generation records. Deletes **no** files — output filenames carry no tag, so the images are shared with every other Project |
@@ -506,6 +518,11 @@ string, not a database relationship.
   `resolveImageOrigin()` for Generate-family bodies (awaits the stored
   value, so "off" is never sent as the default) and a hook for the
   grid's thumbnail `via`.
+- `components/PluginsPanel.tsx` + `exportPlugins.ts` — the PDF and ZIP
+  tabs' Plugins section: `GET /api/plugins` (hidden on a server that 404s
+  it), a switch per plugin stored app-wide per tab and sent as
+  `disabled_plugins`, Reload, Open folder, and Add plugin… for a server on
+  this machine only.
 - `components/AppSettingsModal.tsx` — client-side, app-wide preferences
   ("Check For Updates At Launch", the image-cache toggle), opened from
   the tab bar's gear. Settings that depend on the connected generation

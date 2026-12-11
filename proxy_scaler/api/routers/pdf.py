@@ -431,7 +431,7 @@ def _render_kwargs(body: PdfLayoutIn, prepared: PreparedRender) -> dict:
         page_order=PageOrder(body.page_order.value),
         reverse_fill=ReverseFill(body.reverse_fill.value),
         registration=_registration(body),
-        plugins=plugins.get_registry(),
+        plugins=plugins.get_registry().without(body.disabled_plugins),
         document_name=body.project_name or None,
     )
 

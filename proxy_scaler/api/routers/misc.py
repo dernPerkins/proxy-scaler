@@ -143,7 +143,9 @@ def _plugins_out(registry: plugins.PluginRegistry) -> PluginsOut:
         directory=str(registry.directory) if registry.directory is not None else None,
         plugin_api=plugins.PLUGIN_API_VERSION,
         plugins=[
-            PluginOut(name=p.name, source=p.source, hooks=p.hooks, description=p.description)
+            PluginOut(
+                id=p.id, name=p.name, source=p.source, hooks=p.hooks, description=p.description
+            )
             for p in registry.plugins
         ],
         failures=[

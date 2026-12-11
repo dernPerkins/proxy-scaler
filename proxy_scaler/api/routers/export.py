@@ -478,7 +478,7 @@ def _write_zip(
     slots = prepared.slots
     deck = prepared.deck
     width = max(3, len(str(len(slots))))
-    registry = plugins.get_registry()
+    registry = plugins.get_registry().without(body.disabled_plugins)
     render = _needs_render(body, registry)
     rendered_suffix = f".{body.image_format.value}"
     total = len(_unique_sources(prepared))

@@ -1496,6 +1496,7 @@ def test_plugins_route_lists_loaded_and_failed_plugins_and_reloads(
     assert body["plugin_api"] == plugins.PLUGIN_API_VERSION
     assert body["plugins"] == [
         {
+            "id": "invert",
             "name": "invert",
             "source": str(directory / "invert.py"),
             "hooks": ["process_card"],
@@ -1511,3 +1512,54 @@ def test_plugins_route_lists_loaded_and_failed_plugins_and_reloads(
     reloaded = client.post("/api/plugins/reload").json()
     assert [p["name"] for p in reloaded["plugins"]] == ["invert", "stamp"]
     assert reloaded["failures"] == []
+
+
+def test_disabled_plugins_switch_a_plugin_off_for_one_zip_export(
+    client: TestClient, tmp_path: Path, monkeypatch
+) -> None:
+    db_path = tmp_path / "test.db"
+    stored = _seed_face(tmp_path, db_path, "tag-a")
+    _plugin_dir(tmp_path, monkeypatch, invert=_INVERT)
+
+    archive = _open_zip(client.post("/api/export/zip", json=_body(disabled_plugins=["invert"])))
+    # Off, and the only card plugin: back to the verbatim path.
+    assert archive.read("Deck/FRONT/001.png") == stored.read_bytes()
+    # Unknown ids are ignored; the next export without the switch runs it.
+    archive = _open_zip(client.post("/api/export/zip", json=_body(disabled_plugins=["gone"])))
+    assert _decode(archive, "Deck/FRONT/001.png").getpixel((100, 140)) == (245, 235, 225)
+
+    job_id = client.post(
+        "/api/export/zip/jobs", json=_body(disabled_plugins=["invert"])
+    ).json()["job_id"]
+    assert _await_export_job(client, job_id)["status"] == "done"
+    archive = zipfile.ZipFile(
+        io.BytesIO(client.get(f"/api/export/zip/jobs/{job_id}/result").content)
+    )
+    assert archive.read("Deck/FRONT/001.png") == stored.read_bytes()
+
+
+def test_disabled_plugins_switch_a_plugin_off_for_one_pdf(
+    client: TestClient, tmp_path: Path, monkeypatch
+) -> None:
+    db_path = tmp_path / "test.db"
+    _seed_face(tmp_path, db_path, "tag-a")
+    _plugin_dir(
+        tmp_path,
+        monkeypatch,
+        stamp="def process_pdf(data, ctx):\n    return data + b'%stamped\\n'\n",
+    )
+    pdf_body = dict(
+        page_width_mm=210.0,
+        page_height_mm=297.0,
+        cols=3,
+        rows=3,
+        export_dpi=300,
+        hide_card_guides_front=False,
+        hide_page_guides_front=False,
+        hide_card_guides_back=True,
+        hide_page_guides_back=True,
+    )
+    on = client.post("/api/pdf", json=_body(**pdf_body))
+    off = client.post("/api/pdf", json=_body(disabled_plugins=["stamp"], **pdf_body))
+    assert on.content.endswith(b"%stamped\n")
+    assert off.status_code == 200 and not off.content.endswith(b"%stamped\n")

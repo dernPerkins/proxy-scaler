@@ -502,6 +502,26 @@ starts. After you edit one, restart the server or call
 for any plugin that failed to load, the error that stopped it.
 `PROXY_SCALER_PLUGINS=off` turns them all off.
 
+**In the app.** The PDF and ZIP tabs each have a **Plugins** section at the
+bottom of the sidebar:
+
+- It lists every plugin the server runs, with a switch per plugin for that
+  tab. You can, for example, keep a printer colour correction on for the PDF
+  but off for a ZIP that goes to a print shop. The switches are app-wide
+  rather than per project, and a newly added plugin starts out on.
+- Plugins that failed to load are listed with their error.
+- **Reload** picks up plugins you added or edited in the folder.
+- **Open folder** opens the plugins folder.
+- **Add plugin…** picks a `.py` file and copies it into the folder. It is
+  offered only when the server runs on this computer: in local mode, or with
+  a server app on `127.0.0.1`. The copy is made by the desktop app itself,
+  never sent over the network. For a server on another machine, copy the
+  file into that server's folder (**Open folder** opens an SSH terminal
+  there), then press Reload.
+
+A ZIP exported as PNG re-encodes the adjusted images while a card plugin is
+switched on, and the tab says so next to the format choice.
+
 **Writing one.** Define one or both of these functions:
 
 ```python
@@ -532,7 +552,7 @@ def process_pdf(data, ctx):
   `document_name`.
 
 Optional module attributes: `NAME` (shown in the API instead of the file
-name), `DESCRIPTION` (defaults to the first line of the module docstring)
+name), `DESCRIPTION` (defaults to the first paragraph of the module docstring)
 and `PLUGIN_API = 1`. A plugin that declares any other API version is
 refused rather than run against the wrong contract. Several plugins run in
 file-name order, each receiving the previous one's output, so a numeric

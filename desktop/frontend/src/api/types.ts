@@ -274,6 +274,39 @@ export interface RegenerateGalleryItemRequest {
   image_origin?: ImageOrigin;
 }
 
+/** One export plugin the generation server runs — see
+ *  proxy_scaler/plugins.py and GET /api/plugins. */
+export interface PluginInfo {
+  /** Stable id (file name without .py): what disabled_plugins refers to. */
+  id: string;
+  name: string;
+  /** File path or "entry point …", on the server's machine. */
+  source: string;
+  hooks: PluginHook[];
+  description: string | null;
+}
+
+export type PluginHook = "process_card" | "process_pdf";
+
+/** A plugin file that failed to load, and why. */
+export interface PluginFailure {
+  name: string;
+  source: string;
+  error: string;
+}
+
+export interface PluginsInfo {
+  enabled: boolean;
+  /** The plugins folder on the server's machine; null when loading is off. */
+  directory: string | null;
+  plugin_api: number;
+  plugins: PluginInfo[];
+  failures: PluginFailure[];
+}
+
+/** The export tabs with their own plugin switches. */
+export type PluginTarget = "pdf" | "zip";
+
 export interface GenPathsInfo {
   // Absolute paths as resolved on the generation server's machine — in
   // Remote mode these describe the remote host's filesystem, not this
@@ -533,6 +566,9 @@ export interface PdfLayoutRequest {
    *  send true after serverSupportsOriginals() — older servers silently
    *  drop the field and render with the preferred settings. */
   use_originals?: boolean;
+  /** Export plugins (PluginInfo.id) this PDF should not run — the PDF
+   *  tab's switches. Servers without plugins ignore it. */
+  disabled_plugins?: string[];
 
   // Guides — four independent HIDE flags, replacing show_cut_lines. NOT
   // optional: the server requires them and 422s without them, which is
@@ -816,6 +852,8 @@ export interface ExportZipRequest {
   /** Same semantics (and same server-version caveat) as
    *  PdfLayoutRequest.use_originals. */
   use_originals?: boolean;
+  /** Same as PdfLayoutRequest.disabled_plugins, for the ZIP tab. */
+  disabled_plugins?: string[];
   format: ExportZipFormat;
   back_image_hash: string | null;
   /** Output options (server-version caveat: see config.ts's

@@ -21,6 +21,7 @@ import type {
   GuideLine,
   InsetUnit,
   PageOrder,
+  PluginTarget,
   ReverseFill,
   SortPrimary,
 } from "./types";
@@ -574,6 +575,14 @@ export const projectApi = {
   getImageCacheEnabled: () => invokeCommand<boolean>("get_image_cache_enabled"),
   setImageCacheEnabled: (enabled: boolean) =>
     invokeCommand<void>("set_image_cache_enabled", { enabled }),
+
+  // Export plugins each export tab switches off (ids from GET
+  // /api/plugins) — app-wide, since a colour correction belongs to the
+  // printer rather than the deck. Empty until something is switched off.
+  getDisabledPlugins: (target: PluginTarget) =>
+    invokeCommand<string[]>("get_disabled_plugins", { target }),
+  setDisabledPlugins: (target: PluginTarget, ids: string[]) =>
+    invokeCommand<void>("set_disabled_plugins", { target, ids }),
 
   // The PDF tab's registration-mark inset display unit — app-wide, since
   // the stored inset is always mm and this only changes how it reads.

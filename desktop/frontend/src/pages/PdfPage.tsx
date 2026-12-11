@@ -50,6 +50,8 @@ import { toast } from "../toasts";
 import SidebarColumn from "../components/SidebarColumn";
 import GuidesSection, { ALPHA_CUT_FILE_NOTE } from "../components/GuidesSection";
 import { MM_PER_IN } from "../units";
+import PluginsPanel from "../components/PluginsPanel";
+import { useDisabledPlugins } from "../exportPlugins";
 
 // Render progress ticks about once a second per card image, so a
 // sub-second poll keeps the bar responsive without hammering the server.
@@ -294,6 +296,8 @@ export default function PdfPage() {
     back_images: referencedBacks.map(backImageRef),
   };
   const [downloading, setDownloading] = useState(false);
+  // The Plugins section's switches (see components/PluginsPanel.tsx).
+  const { disabled: disabledPlugins } = useDisabledPlugins("pdf");
 
   // Radius' Proper Alpha Cards with an Alpha card in the deck: the cut
   // file is one SVG per sheet, in a ZIP. Only once the setting is sent.
@@ -551,6 +555,9 @@ export default function PdfPage() {
           entries,
           project_name: projectName,
           ...layout,
+          // Not in `layout`: the previews don't run plugins, so switching
+          // one must not refetch them.
+          disabled_plugins: disabledPlugins,
         };
         const started = await generationApi.startPdfJob(body);
         setDownloadPhase({
@@ -1204,6 +1211,8 @@ export default function PdfPage() {
                   </>
                 )}
               </div>
+
+              <PluginsPanel target="pdf" serverAvailable={!serverUnavailable && !serverTooOld} />
             </div>
           </div>
         </aside>

@@ -76,15 +76,37 @@ def test_name_and_description_come_from_the_module(tmp_path: Path) -> None:
         ''',
     )
     (plugin,) = plugins.load_plugins(tmp_path, entry_points=False).plugins
+    assert plugin.id == "levels"  # the file, whatever NAME says
     assert plugin.name == "Shadow lift"
     assert plugin.description == "Lifts the shadows."
     assert plugin.source == str(tmp_path / "levels.py")
 
 
+def test_description_is_the_whole_first_docstring_paragraph(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "cmyk.py",
+        '''
+        """Converts the finished PDF to CMYK, for print shops
+        that want CMYK files.
+
+        Details nobody needs in a list.
+        """
+        def process_pdf(data, ctx):
+            return None
+        ''',
+    )
+    (plugin,) = plugins.load_plugins(tmp_path, entry_points=False).plugins
+    assert plugin.description == (
+        "Converts the finished PDF to CMYK, for print shops that want CMYK files."
+    )
+
+
 @pytest.mark.parametrize(
     ("source", "error"),
     [
-        ("def process_card(image, ctx)\n", "SyntaxError"),
+        ("def process_card(image, ctx)\n", "SyntaxError: expected ':' (line 1)"),
+        ("x = 1\nraise ValueError('bad setting')\n", "ValueError: bad setting (a-broken.py:2)"),
         ("import not_a_module_anywhere\n", "ModuleNotFoundError"),
         ("X = 1\n", "defines neither"),
         ("process_card = 3\n", "not callable"),
@@ -104,6 +126,8 @@ def test_a_broken_plugin_is_reported_and_the_rest_still_load(
     (failure,) = registry.failures
     assert failure.name == "a-broken"
     assert error in failure.error
+    # Located in the user's file, never in importlib's own frames.
+    assert "importlib" not in failure.error
 
 
 def test_missing_directory_is_simply_no_plugins(tmp_path: Path) -> None:
@@ -150,6 +174,7 @@ def test_entry_points_are_loaded_after_the_directory(tmp_path: Path, monkeypatch
     )
     registry = plugins.load_plugins(tmp_path, entry_points=True)
     assert [p.name for p in registry.plugins] == ["local", "installed"]
+    assert [p.id for p in registry.plugins] == ["local", "installed"]
     assert registry.plugins[1].source == "entry point pkg.module:hooks"
 
 
@@ -162,12 +187,28 @@ def test_registry_is_cached_until_reloaded(tmp_path: Path, monkeypatch) -> None:
     assert [p.name for p in plugins.get_registry().plugins] == ["late"]
 
 
+def test_without_drops_plugins_by_id_and_ignores_unknown_ids(tmp_path: Path) -> None:
+    _write(tmp_path, "a.py", "def process_card(image, ctx):\n    return image\n")
+    _write(tmp_path, "b.py", "def process_pdf(data, ctx):\n    return data\n")
+    _write(tmp_path, "c.py", "def process_card(:\n")
+    registry = plugins.load_plugins(tmp_path, entry_points=False)
+
+    assert registry.without([]) is registry
+    trimmed = registry.without(["a", "gone"])
+    assert [p.id for p in trimmed.plugins] == ["b"]
+    assert not trimmed.has_card_hooks and trimmed.has_pdf_hooks
+    assert trimmed.failures == registry.failures
+    assert trimmed.directory == registry.directory
+    # The original is untouched: other exports still run everything.
+    assert [p.id for p in registry.plugins] == ["a", "b"]
+
+
 # --- The hook contract ------------------------------------------------------
 
 
 def _registry(**hooks) -> PluginRegistry:
     return PluginRegistry(
-        plugins=[plugins.Plugin(name=n, source="test", **h) for n, h in hooks.items()]
+        plugins=[plugins.Plugin(id=n, name=n, source="test", **h) for n, h in hooks.items()]
     )
 
 

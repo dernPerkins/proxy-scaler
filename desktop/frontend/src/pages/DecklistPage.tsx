@@ -33,7 +33,7 @@ import {
   ORIGINAL_MODEL,
   modelDisplayName,
 } from "../constants";
-import { useConnection } from "../connection";
+import { isLoopbackHost, useConnection } from "../connection";
 import {
   getProbedDevice,
   serverSupportsCustomUpscale,
@@ -1780,15 +1780,6 @@ function ThumbImage({ src, alt, bleedMm }: { src: string; alt: string; bleedMm: 
 
 async function handleDownloadImage(url: string, filename: string): Promise<void> {
   await runDownload(filename, { url });
-}
-
-// localhost / 127.x / ::1, with or without brackets or a port.
-function isLoopbackHost(host: string): boolean {
-  let h = host.trim().toLowerCase();
-  const bracketed = h.match(/^\[([^\]]+)\](?::\d+)?$/);
-  if (bracketed) h = bracketed[1];
-  else if ((h.match(/:/g) ?? []).length === 1) h = h.replace(/:\d+$/, "");
-  return h === "localhost" || h === "::1" || /^127(\.\d{1,3}){3}$/.test(h);
 }
 
 // A compare is always within one face: the variant whose Compare was

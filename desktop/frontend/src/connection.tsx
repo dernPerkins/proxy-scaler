@@ -543,3 +543,14 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
 
   return <ConnectionContext.Provider value={value}>{children}</ConnectionContext.Provider>;
 }
+
+/** localhost / 127.x / ::1, with or without brackets or a port. A
+ *  "remote" server at such an address runs on this machine (the server
+ *  app + client pairing), so its folders are on the local disk. */
+export function isLoopbackHost(host: string): boolean {
+  let h = host.trim().toLowerCase();
+  const bracketed = h.match(/^\[([^\]]+)\](?::\d+)?$/);
+  if (bracketed) h = bracketed[1];
+  else if ((h.match(/:/g) ?? []).length === 1) h = h.replace(/:\d+$/, "");
+  return h === "localhost" || h === "::1" || /^127(\.\d{1,3}){3}$/.test(h);
+}

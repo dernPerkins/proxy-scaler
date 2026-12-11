@@ -56,7 +56,7 @@ from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Iterable, Literal
 
 from PIL import Image
 
@@ -182,6 +182,11 @@ class PluginError(RuntimeError):
 
 @dataclass
 class Plugin:
+    # Stable identifier: the file name without .py for a directory plugin,
+    # the entry-point name for an installed one. What a client stores and
+    # sends back to switch a plugin off (disabled_plugins) — `name` is for
+    # display and may change with an edit to the plugin's NAME.
+    id: str
     name: str
     source: str
     process_card: Callable[[Image.Image, CardContext], Image.Image | None] | None = None
@@ -213,6 +218,20 @@ class PluginRegistry:
     failures: list[LoadFailure] = field(default_factory=list)
     directory: Path | None = None
     enabled: bool = True
+
+    def without(self, ids: Iterable[str]) -> PluginRegistry:
+        """This registry minus the plugins with these ids — what one export
+        runs when its request switched some off. Unknown ids are ignored: a
+        client may remember a plugin that has since been removed."""
+        skip = set(ids)
+        if not skip:
+            return self
+        return PluginRegistry(
+            plugins=[p for p in self.plugins if p.id not in skip],
+            failures=self.failures,
+            directory=self.directory,
+            enabled=self.enabled,
+        )
 
     @property
     def has_card_hooks(self) -> bool:
@@ -307,7 +326,7 @@ def plugins_enabled() -> bool:
     }
 
 
-def _plugin_from(obj: Any, *, name: str, source: str) -> Plugin:
+def _plugin_from(obj: Any, *, plugin_id: str, source: str) -> Plugin:
     declared = getattr(obj, "PLUGIN_API", PLUGIN_API_VERSION)
     if declared != PLUGIN_API_VERSION:
         raise ValueError(
@@ -322,9 +341,12 @@ def _plugin_from(obj: Any, *, name: str, source: str) -> Plugin:
         raise ValueError(f"defines neither {CARD_HOOK} nor {PDF_HOOK}")
     description = getattr(obj, "DESCRIPTION", None)
     if description is None and isinstance(obj, ModuleType) and obj.__doc__:
-        description = obj.__doc__.strip().splitlines()[0]
+        # The docstring's first paragraph, unwrapped — a summary that runs
+        # onto a second line must not be cut off mid-sentence.
+        description = " ".join(obj.__doc__.strip().split("\n\n")[0].split())
     return Plugin(
-        name=str(getattr(obj, "NAME", None) or name),
+        id=plugin_id,
+        name=str(getattr(obj, "NAME", None) or plugin_id),
         source=source,
         process_card=card,
         process_pdf=pdf,
@@ -350,10 +372,18 @@ def _load_file(path: Path) -> ModuleType:
     return module
 
 
-def _error_text(exc: BaseException) -> str:
-    # The last frame is where the plugin went wrong; the full trace goes
-    # to the log for whoever is debugging it.
+def _error_text(exc: BaseException, plugin_file: Path | None = None) -> str:
+    """One line for the user: what went wrong and where in their file.
+    The full trace goes to the log for whoever is debugging it."""
+    if isinstance(exc, SyntaxError):
+        # Raised by the import machinery, so the traceback's last frame is
+        # importlib's own — the location is on the exception itself.
+        where = f" (line {exc.lineno})" if exc.lineno else ""
+        return f"SyntaxError: {exc.msg}{where}"
     frames = traceback.extract_tb(exc.__traceback__)
+    if plugin_file is not None:
+        mine = [f for f in frames if Path(f.filename) == plugin_file]
+        frames = mine or []
     where = f" ({Path(frames[-1].filename).name}:{frames[-1].lineno})" if frames else ""
     return f"{type(exc).__name__}: {exc}{where}"
 
@@ -376,13 +406,13 @@ def load_plugins(
                 continue
             try:
                 module = _load_file(path)
-                registry.plugins.append(_plugin_from(module, name=path.stem, source=str(path)))
+                registry.plugins.append(_plugin_from(module, plugin_id=path.stem, source=str(path)))
             except BaseException as exc:  # noqa: BLE001 — a plugin's SystemExit too
                 if isinstance(exc, KeyboardInterrupt):
                     raise
                 log.warning("Plugin %s failed to load", path, exc_info=True)
                 registry.failures.append(
-                    LoadFailure(name=path.stem, source=str(path), error=_error_text(exc))
+                    LoadFailure(name=path.stem, source=str(path), error=_error_text(exc, path))
                 )
 
     if entry_points is None:
@@ -396,7 +426,7 @@ def load_plugins(
         for ep in found:
             source = f"entry point {ep.value}"
             try:
-                registry.plugins.append(_plugin_from(ep.load(), name=ep.name, source=source))
+                registry.plugins.append(_plugin_from(ep.load(), plugin_id=ep.name, source=source))
             except BaseException as exc:  # noqa: BLE001
                 if isinstance(exc, KeyboardInterrupt):
                     raise
