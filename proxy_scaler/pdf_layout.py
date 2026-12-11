@@ -2764,6 +2764,32 @@ def page_image_memory_estimate(
     return page_bytes + cached + _CARD_PREP_PEAK_FACTOR * card_bytes(source_dpi)
 
 
+def _fit_to_box(image: Image.Image, box: tuple[int, int]) -> Image.Image:
+    """`image` made exactly `box` pixels without resampling it, for a box a
+    pixel or two off: cropped where it is over, and where it is short its
+    last column or row repeated.
+
+    The short case is not cosmetic. Cards that touch (no spacing) sit a
+    fractional number of pixels apart — 65 mm is 3070.87 px at 1200 DPI —
+    so every few cards the next one starts a pixel further on than the
+    last one's 3070 px reach, and the page's white showed through as a
+    hairline between them. A PDF has no such seam: it stretches each image
+    over its exact box. The repeated pixels are the outer edge of the
+    bleed, which is itself the card's edge repeated."""
+    w, h = box
+    out = Image.new("RGB", box)
+    out.paste(image.crop((0, 0, min(w, image.width), min(h, image.height))), (0, 0))
+    if image.width < w:
+        column = out.crop((image.width - 1, 0, image.width, h))
+        for x in range(image.width, w):
+            out.paste(column, (x, 0))
+    if image.height < h:
+        row = out.crop((0, image.height - 1, w, image.height))
+        for y in range(image.height, h):
+            out.paste(row, (0, y))
+    return out
+
+
 def render_page_images(
     pages: list[list[PrintSlot]],
     *,
@@ -2881,6 +2907,8 @@ def render_page_images(
             # and resampling it to chase that pixel would only soften it.
             if abs(image.width - box[0]) > 2 or abs(image.height - box[1]) > 2:
                 image = image.resize(box, Image.Resampling.LANCZOS)
+            elif image.size != box:
+                image = _fit_to_box(image, box)
             page.paste(image, (x0, y0))
         _draw_page_marks(
             _RasterCanvas(page, px_per_mm),

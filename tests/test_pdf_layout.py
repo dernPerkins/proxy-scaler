@@ -3307,6 +3307,25 @@ def test_to_srgb_changes_wide_gamut_numbers_and_leaves_srgb_alone() -> None:
     assert _to_srgb(image, b"nonsense") is image
 
 
+def test_page_image_has_no_white_seam_between_touching_cards(tmp_path) -> None:
+    """Cards with no spacing are a fractional number of pixels apart, so a
+    card pasted at its own pixel size can stop a pixel short of the next.
+    The paper must not show through."""
+    layout = resolve_page_layout(page_w_mm=210, page_h_mm=297, cols=3, rows=3)
+    face = _page_image_face(tmp_path, color=(200, 40, 40, 255))
+    for dpi in (100, 300, 317, 600):
+        face.dpi = dpi
+        [(_, page)] = render_page_images(
+            paginate([_slot(face)] * 9, 9), layout=layout, export_dpi=dpi, guides=_no_guides()
+        )
+        px = dpi / 25.4
+        left, top = round(layout.margin_x_mm * px), round(layout.margin_y_mm * px)
+        right = round((layout.margin_x_mm + 2 * layout.cell_w_mm + layout.bled_card_w_mm) * px)
+        bottom = round((layout.margin_y_mm + 2 * layout.cell_h_mm + layout.bled_card_h_mm) * px)
+        grid = page.crop((left, top, right, bottom))
+        assert grid.getcolors() == [(grid.width * grid.height, (200, 40, 40))], dpi
+
+
 def test_render_page_images_checkpoint_can_abort(tmp_path) -> None:
     face = _page_image_face(tmp_path)
     layout = resolve_page_layout(page_w_mm=210, page_h_mm=297, cols=3, rows=3)
