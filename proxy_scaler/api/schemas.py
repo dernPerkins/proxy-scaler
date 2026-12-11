@@ -527,6 +527,11 @@ class PdfLayoutIn(BaseModel):
     # dropped (Pydantic ignores unknown fields), which the client guards
     # with a version floor — see desktop/frontend/src/config.ts.
     use_originals: bool = False
+    # Export plugins (GET /api/plugins ids) this PDF should NOT run — the
+    # PDF tab's per-plugin switches. Empty runs every loaded plugin; an
+    # unknown id is ignored. An older server drops the field and runs
+    # everything, but it has no plugins either.
+    disabled_plugins: list[str] = Field(default_factory=list)
 
     # --- Guides ----------------------------------------------------------
     #
@@ -831,6 +836,8 @@ class ExportZipIn(BaseModel):
     # DPI Scryfall originals instead of upscaled outputs; the preferred
     # pair is ignored when set.
     use_originals: bool = False
+    # Same as PdfLayoutIn.disabled_plugins, for the ZIP tab's own switches.
+    disabled_plugins: list[str] = Field(default_factory=list)
     format: ExportFormatIn = ExportFormatIn.DEFAULT
     # Content hash of the project's Selected Back (see PdfLayoutIn's
     # back_image_hash) — bytes are synced separately via POST /api/backs.
@@ -904,6 +911,36 @@ class ClearGeneratedIn(BaseModel):
 
 class ClearGeneratedOut(BaseModel):
     notes: list[str]
+
+
+class PluginOut(BaseModel):
+    # Stable id (file name without .py, or entry-point name): what
+    # disabled_plugins on an export request refers to.
+    id: str
+    name: str
+    # File path, or "entry point module:attr" — on the server's machine.
+    source: str
+    # "process_card" and/or "process_pdf".
+    hooks: list[str]
+    description: str | None = None
+
+
+class PluginFailureOut(BaseModel):
+    name: str
+    source: str
+    error: str
+
+
+class PluginsOut(BaseModel):
+    """The export plugins this server runs (see proxy_scaler/plugins.py).
+    Read-only by design: plugins are installed by putting a file in
+    `directory` on the server's machine, never through the API."""
+
+    enabled: bool
+    directory: str | None
+    plugin_api: int
+    plugins: list[PluginOut]
+    failures: list[PluginFailureOut]
 
 
 class GenPathsOut(BaseModel):

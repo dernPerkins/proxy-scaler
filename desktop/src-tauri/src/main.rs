@@ -52,6 +52,7 @@ mod card_placements;
 mod custom_images;
 mod debug_log;
 mod display_size;
+mod export_plugins;
 mod face_art;
 #[cfg(target_os = "macos")]
 mod fullscreen_menu;
@@ -474,6 +475,44 @@ fn open_directory(app: AppHandle, target: String) -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("couldn't create {target}: {e}"))?;
     #[allow(deprecated)]
     app.shell().open(dir.to_string_lossy(), None).map_err(|e| e.to_string())
+}
+
+/// Native "Open" dialog for a plugin file (*.py). None if canceled.
+/// On the blocking pool for the same reason as pick_save_path above.
+#[tauri::command]
+async fn pick_plugin_file(app: AppHandle) -> Result<Option<String>, String> {
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Add an export plugin")
+            .add_filter("Python plugin", &["py"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(file_path) = chosen else {
+        return Ok(None);
+    };
+    let path = file_path.into_path().map_err(|e| e.to_string())?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// Copies a plugin file into the local generation server's plugins folder
+/// (`plugins_dir`, as GET /api/plugins reports it). Only meaningful when
+/// that server runs on this machine — the frontend offers it in Local
+/// mode and for a loopback server only; see export_plugins.rs for why this
+/// is the client's job and never the server's.
+#[tauri::command]
+fn install_plugin(
+    source: String,
+    plugins_dir: String,
+    overwrite: bool,
+) -> Result<export_plugins::InstallOutcome, String> {
+    export_plugins::install(
+        std::path::Path::new(&source),
+        std::path::Path::new(&plugins_dir),
+        overwrite,
+    )
 }
 
 /// Opens an interactive SSH session to `host` in a new terminal window,
@@ -899,6 +938,10 @@ fn main() {
             pick_save_path,
             open_directory,
             open_remote_terminal,
+            pick_plugin_file,
+            install_plugin,
+            project_store::get_disabled_plugins,
+            project_store::set_disabled_plugins,
             download_to_path,
             cancel_download,
             create_project,

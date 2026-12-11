@@ -55,6 +55,22 @@ HIDDEN_IMPORTS = [
     "uvicorn.lifespan.on",
 ]
 
+# Export plugins (proxy_scaler/plugins.py) are user scripts loaded at
+# runtime, so Analysis never sees their imports. The Pillow modules a
+# colour-correction script reaches for are bundled up front; anything the
+# app doesn't import itself would otherwise be a ModuleNotFoundError in
+# the frozen build only (examples/plugins/color_correction.py uses
+# ImageEnhance, which nothing else here imports).
+HIDDEN_IMPORTS += [
+    "PIL.ImageChops",
+    "PIL.ImageCms",
+    "PIL.ImageColor",
+    "PIL.ImageEnhance",
+    "PIL.ImageFilter",
+    "PIL.ImageOps",
+    "PIL.ImageStat",
+]
+
 # torch_directml (GPU_VARIANT=directml builds only — see the Makefile) has
 # no PyInstaller hook anywhere, and Analysis alone gets it wrong: the
 # pure-Python modules land in the PYZ, but DirectML.dll — loaded at

@@ -38,6 +38,8 @@ import type { ExportImageFormat, ExportZipFormat, ReverseFill } from "../api/typ
 import tcgplaytestLogo from "../assets/tcgplaytest.webp";
 import { toast } from "../toasts";
 import SidebarColumn from "../components/SidebarColumn";
+import PluginsPanel, { pluginApplies, usePlugins } from "../components/PluginsPanel";
+import { useDisabledPlugins } from "../exportPlugins";
 
 // Same cadence as the PDF tab's job polling.
 const POLL_INTERVAL_MS = 400;
@@ -92,6 +94,15 @@ export default function ExportPage() {
   const perCardBacksSupported = serverSupportsPerCardBacks(serverVersion);
 
   const [downloading, setDownloading] = useState(false);
+  // The Plugins section's switches (see components/PluginsPanel.tsx).
+  const { disabled: disabledPlugins } = useDisabledPlugins("zip");
+  // An active card plugin re-renders every image, PNG included — worth
+  // saying next to the format choice, since PNG otherwise means "the
+  // stored files as they are".
+  const pluginsQuery = usePlugins(!serverUnavailable && !serverTooOld);
+  const activeCardPlugins = (pluginsQuery.data?.plugins ?? []).filter(
+    (p) => pluginApplies(p, "zip") && !disabledPlugins.includes(p.id),
+  );
 
   // Sorted before mapping: ZIP filenames are numbered in entries order,
   // so this is where the shared sort dropdown reaches the exported files.
@@ -118,6 +129,7 @@ export default function ExportPage() {
       preferred_dpi: settings.preferred_dpi,
       preferred_model: settings.preferred_model,
       use_originals: useOriginals,
+      disabled_plugins: disabledPlugins,
       format,
       back_image_hash: selectedBack?.content_hash ?? null,
       image_format: imageFormat,
@@ -155,6 +167,7 @@ export default function ExportPage() {
       // format's slots, and the fill decides which backs are blank.
       settings.export_reverse_fill,
       settings.export_back_faces_as_reverse,
+      disabledPlugins,
     ],
     queryFn: () => generationApi.exportZipPreview(requestBody("default")),
     enabled:
@@ -457,6 +470,12 @@ export default function ExportPage() {
                 JPG is recommended for vendor orders (TCGPlaytest, MakePlayingCards) —
                 far smaller uploads with no visible difference in print.
               </p>
+              {imageFormat === "png" && activeCardPlugins.length > 0 && (
+                <p className="hint">
+                  With {activeCardPlugins.map((p) => p.name).join(", ")} on, PNG re-encodes the
+                  adjusted images instead of shipping the stored files.
+                </p>
+              )}
             </div>
 
             <label
@@ -502,6 +521,8 @@ export default function ExportPage() {
               {EXPORT_OPTIONS_MIN_SERVER_VERSION} or newer — update it to use them.
             </p>
           )}
+
+          <PluginsPanel target="zip" serverAvailable={!serverUnavailable && !serverTooOld} />
         </aside>
       </SidebarColumn>
 

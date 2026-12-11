@@ -477,6 +477,111 @@ Split / flip / adventure cards share one front image and produce a single file.
 
 The PDF Export will print out both sides always, there's potential I'll make this configurable in the future.
 
+## Export plugins
+
+Plugins are Python scripts that adjust what the PDF and ZIP exports produce.
+The typical use is colour correction for your own printer: lighter or warmer
+cards, or removing a colour cast. A plugin can also post-process the finished
+PDF, for example to convert it to CMYK for a print shop.
+
+**Where plugins go.** Drop a `.py` file into the `plugins` folder inside the
+data directory of the machine that does the generating:
+
+| Setup | Plugins folder |
+|---|---|
+| Desktop app, Windows | `%APPDATA%\proxy-scaler\plugins\` |
+| Desktop app, macOS | `~/Library/Application Support/proxy-scaler/plugins/` |
+| Desktop app, Linux | `~/.local/share/proxy-scaler/plugins/` |
+| Debian package (service) | `/var/lib/proxy-scaler/plugins/` |
+| Source checkout | `data/plugins/` (git-ignored) |
+
+`$PROXY_SCALER_PLUGINS_DIR` points it anywhere else. In Remote mode the
+plugins live on the server, not on the client. Plugins load when the server
+starts. After you edit one, restart the server or call
+`POST /api/plugins/reload`. `GET /api/plugins` lists what is loaded, and
+for any plugin that failed to load, the error that stopped it.
+`PROXY_SCALER_PLUGINS=off` turns them all off.
+
+**In the app.** The PDF and ZIP tabs each have a **Plugins** section at the
+bottom of the sidebar:
+
+- It lists every plugin the server runs, with a switch per plugin for that
+  tab. You can, for example, keep a printer colour correction on for the PDF
+  but off for a ZIP that goes to a print shop. The switches are app-wide
+  rather than per project, and a newly added plugin starts out on.
+- Plugins that failed to load are listed with their error.
+- **Reload** picks up plugins you added or edited in the folder.
+- **Open folder** opens the plugins folder.
+- **Add plugin…** picks a `.py` file and copies it into the folder. It is
+  offered only when the server runs on this computer: in local mode, or with
+  a server app on `127.0.0.1`. The copy is made by the desktop app itself,
+  never sent over the network. For a server on another machine, copy the
+  file into that server's folder (**Open folder** opens an SSH terminal
+  there), then press Reload.
+
+A ZIP exported as PNG re-encodes the adjusted images while a card plugin is
+switched on, and the tab says so next to the format choice.
+
+**Writing one.** Define one or both of these functions:
+
+```python
+from PIL import ImageEnhance
+
+def process_card(image, ctx):
+    """Every card image going into a PDF or ZIP: RGB, already bled."""
+    return ImageEnhance.Brightness(image).enhance(1.05)
+
+def process_pdf(data, ctx):
+    """The finished PDF, as bytes."""
+    return data
+```
+
+- `process_card(image, ctx)` receives each card image after Proxy Scaler's
+  own processing (rounded corners flattened, resized to the export DPI,
+  bleed added) and before it is encoded. The image is RGB, and it is exactly
+  what will be printed, bleed included. Return a new image of the **same
+  size**, or `None` to leave it unchanged. `ctx` tells you about the image:
+  `target` (`"pdf"` or `"zip"`), `side` (`"front"` or `"back"`),
+  `is_back_image` (the card-back art), `card_name`, `face_name`, `set_code`,
+  `collector_number`, `lang`, `scryfall_id`, `dpi`, `bleed_mm` and
+  `source_path`. Each unique image is processed once, however many copies
+  get printed.
+- `process_pdf(data, ctx)` receives the finished PDF and returns new PDF
+  bytes, or `None` to keep it as it is. `ctx` carries `export_dpi`,
+  `page_count`, `page_w_mm`, `page_h_mm`, `back_printing` and
+  `document_name`.
+
+Optional module attributes: `NAME` (shown in the API instead of the file
+name), `DESCRIPTION` (defaults to the first paragraph of the module docstring)
+and `PLUGIN_API = 1`. A plugin that declares any other API version is
+refused rather than run against the wrong contract. Several plugins run in
+file-name order, each receiving the previous one's output, so a numeric
+prefix (`10-levels.py`, `20-cmyk.py`) sets the order. Files starting with
+`_` are not loaded, so helper modules can sit next to your plugins. Installed
+packages can also register plugins under the `proxy_scaler.plugins` entry
+point group (source and `pip` installs only; the desktop app ships no
+package metadata).
+
+Things to know:
+
+- Plugins never touch the stored images in `output/`. Those are shared
+  between all projects, so the corrections only apply to exports.
+- When a card plugin is active, a ZIP exported as **PNG** contains the
+  corrected images re-encoded as PNG, not the stored files byte for byte.
+- The PDF tab's preview shows uncorrected thumbnails.
+- If a plugin raises an error, the export stops and reports the plugin's
+  name and the error. Nothing silently prints uncorrected.
+- In the desktop app, plugins can import only what the app bundles: Pillow
+  (including `ImageEnhance`, `ImageOps`, `ImageFilter` and `ImageCms`),
+  numpy, and the standard-library modules the app uses itself. Run from
+  source to use anything else.
+- A plugin is ordinary Python running with the server's permissions. Only
+  install scripts you trust. There is deliberately no way to upload one
+  through the API, which has no authentication.
+
+Two worked examples, colour correction and a Ghostscript CMYK conversion,
+are in [`examples/plugins/`](examples/plugins/).
+
 ## Server
 
 Runs the API and the generation worker together as one managed pair. This

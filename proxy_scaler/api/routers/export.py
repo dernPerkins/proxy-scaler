@@ -37,6 +37,11 @@ re-rendered (see _needs_render):
   option exists to answer. Every entry then carries the chosen format's
   suffix, since the bytes are no longer the stored file's.
 
+A card plugin (see plugins.py) also forces the render path — PNG then
+means the plugin-adjusted image re-encoded as PNG, not the stored file —
+and runs on each unique image after the bleed and before encoding. The
+generated white card for an empty Reverse is not art and is left alone.
+
 The verbatim path is disk-speed file copying, so the synchronous endpoint
 just streams a FileResponse. Everything else decodes and re-encodes each
 unique image — ~1s per 1200 DPI card for a bled PNG — so the desktop
@@ -62,7 +67,7 @@ from fastapi.responses import FileResponse, Response
 from PIL import Image
 from starlette.background import BackgroundTask
 
-from proxy_scaler import db, pdf_jobs
+from proxy_scaler import db, pdf_jobs, plugins
 from proxy_scaler.api.deps import get_db_path
 from proxy_scaler.api.routers.pdf import (
     _default_pdf_basename,
@@ -338,8 +343,14 @@ def _prepare_export(body: ExportZipIn) -> PreparedExport:
     )
 
 
-def _needs_render(body: ExportZipIn) -> bool:
-    """False is the verbatim path: the stored files, byte-for-byte."""
+def _needs_render(
+    body: ExportZipIn, registry: plugins.PluginRegistry | None = None
+) -> bool:
+    """False is the verbatim path: the stored files, byte-for-byte. An
+    active card plugin rules it out — the plugin's whole job is to change
+    the pixels, so a PNG export re-encodes the adjusted image instead."""
+    if registry is not None and registry.has_card_hooks:
+        return True
     return body.with_bleed or body.image_format is ExportImageFormatIn.JPG
 
 
@@ -364,6 +375,23 @@ def _unique_sources(prepared: PreparedExport) -> list[Path]:
         for path, _face, _back in prepared.default_backs:
             sources.setdefault(path)
     return list(sources)
+
+
+def _plugin_context(
+    source: Path, face: FaceResult | None, *, body: ExportZipIn, side: str
+) -> plugins.CardContext:
+    """What a card plugin is told about one rendered ZIP entry: the DPI is
+    the image's own (a ZIP never resamples), the bleed what the export
+    added — or none. A Back Image's DPI is the one _render_entry renders
+    it at: what its file's pixel size implies at card size."""
+    bleed_mm = body.bleed_mm if body.with_bleed else 0.0
+    if face is not None:
+        return plugins.CardContext.for_face(
+            face, target="zip", side=side, dpi=face.dpi, bleed_mm=bleed_mm
+        )
+    with Image.open(source) as raw:
+        dpi = max(1, round(dpi_at_card_size(*raw.size)))
+    return plugins.CardContext.for_back_image(source, target="zip", dpi=dpi, bleed_mm=bleed_mm)
 
 
 def _render_entry(
@@ -450,7 +478,8 @@ def _write_zip(
     slots = prepared.slots
     deck = prepared.deck
     width = max(3, len(str(len(slots))))
-    render = _needs_render(body)
+    registry = plugins.get_registry().without(body.disabled_plugins)
+    render = _needs_render(body, registry)
     rendered_suffix = f".{body.image_format.value}"
     total = len(_unique_sources(prepared))
 
@@ -471,7 +500,11 @@ def _write_zip(
                     on_progress(len(rendered) + (blank_file is not None), total)
 
             def entry(
-                source: Path, face: FaceResult | None, back: BackSource | None = None
+                source: Path,
+                face: FaceResult | None,
+                back: BackSource | None = None,
+                *,
+                side: str = "front",
             ) -> tuple[Path, str]:
                 """(file to archive, suffix its entry name carries)."""
                 if not render:
@@ -479,9 +512,12 @@ def _write_zip(
                 out = rendered.get(source)
                 if out is None:
                     out = Path(scratch) / f"{len(rendered):05d}{rendered_suffix}"
-                    _encode(
-                        _render_entry(source, face, body=body, back=back), body.image_format, out
-                    )
+                    image = _render_entry(source, face, body=body, back=back)
+                    if registry.has_card_hooks:
+                        image = registry.apply_card(
+                            image, _plugin_context(source, face, body=body, side=side)
+                        )
+                    _encode(image, body.image_format, out)
                     rendered[source] = out
                     progress()
                 return out, rendered_suffix
@@ -503,11 +539,13 @@ def _write_zip(
             if prepared.paired:
                 for i, slot in enumerate(slots, start=1):
                     source, face, back = prepared.paired_reverse(slot)
-                    path, suffix = blank_entry() if source is None else entry(source, face, back)
+                    path, suffix = (
+                        blank_entry() if source is None else entry(source, face, back, side="back")
+                    )
                     archive.write(path, f"{deck}/BACK/{i:0{width}d}{suffix}")
             else:
                 for i, (source, face, back) in enumerate(prepared.default_backs, start=1):
-                    path, suffix = entry(source, face, back)
+                    path, suffix = entry(source, face, back, side="back")
                     archive.write(path, f"{deck}/BACK/{i:0{width}d}{suffix}")
         tmp.close()
     except BaseException:
@@ -551,7 +589,11 @@ def export_zip_preview(body: ExportZipIn) -> ExportZipPreviewOut:
 @router.post("/zip")
 def export_zip(body: ExportZipIn) -> FileResponse:
     prepared = _prepare_export(body)
-    path = _write_zip(prepared, body=body)
+    try:
+        path = _write_zip(prepared, body=body)
+    except plugins.PluginError as exc:
+        # A user script, not a server bug: say which one and why.
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     # The response outlives this function, so the file must too —
     # starlette unlinks it after the last byte is sent (or the client
     # disconnects).

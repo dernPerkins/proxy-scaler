@@ -38,6 +38,7 @@ import type {
   PdfLayoutRequest,
   PdfPagePreview,
   PdfPreview,
+  PluginsInfo,
   RefetchOriginalRequest,
   RegenerateGalleryItemRequest,
   MpcBestResult,
@@ -134,6 +135,13 @@ export const generationApi = {
   // machine — the client only ever knows the relative names it sends
   // (DEFAULT_GEN_PATHS); the server resolves them against its own cwd.
   getPaths: () => request<GenPathsInfo>("/api/paths"),
+
+  // Export plugins the server runs on PDF/ZIP exports, plus any that
+  // failed to load. 404 on servers without plugin support — the panel
+  // hides itself then (see components/PluginsPanel.tsx).
+  listPlugins: () => request<PluginsInfo>("/api/plugins"),
+  // Re-scan the server's plugins folder after a file was added or edited.
+  reloadPlugins: () => request<PluginsInfo>("/api/plugins/reload", { method: "POST" }),
 
   // strict_lang: the resolve-gated import's "strictly literal" language
   // mode — each entry's lang is a demand, not a preference (see

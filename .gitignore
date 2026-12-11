@@ -20,6 +20,9 @@ data/*.log
 # Runtime artifact of the background worker (see db.py::acquire_worker_lock),
 # not project data — data/.gitkeep is what keeps this directory in the repo.
 data/*.lock
+# Your own export plugins (see proxy_scaler/plugins.py) — local scripts,
+# not part of the repo. Examples live in examples/plugins/.
+data/plugins/
 *.pyc
 __pycache__/
 .venv*/

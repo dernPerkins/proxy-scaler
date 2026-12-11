@@ -33,6 +33,8 @@ from proxy_scaler.decklist import DeckEntry
 from proxy_scaler import pdf_jobs
 from proxy_scaler.pdf_jobs import PdfRenderCanceled
 from proxy_scaler import backs
+from proxy_scaler import plugins
+from proxy_scaler.plugins import PluginError
 from proxy_scaler.cut_file import build_cut_file_svg
 from proxy_scaler.pdf_layout import (
     ALPHA_SET_CODE,
@@ -429,6 +431,8 @@ def _render_kwargs(body: PdfLayoutIn, prepared: PreparedRender) -> dict:
         page_order=PageOrder(body.page_order.value),
         reverse_fill=ReverseFill(body.reverse_fill.value),
         registration=_registration(body),
+        plugins=plugins.get_registry().without(body.disabled_plugins),
+        document_name=body.project_name or None,
     )
 
 
@@ -722,12 +726,16 @@ def generate_pdf(body: PdfLayoutIn) -> Response:
     fetch() -> blob() -> <a download> click has none of that gap."""
     prepared = _prepare(body)
     _guard_printable(prepared)
-    pdf_bytes = build_pdf(
-        prepared.pages,
-        layout=prepared.layout,
-        export_dpi=body.export_dpi,
-        **_render_kwargs(body, prepared),
-    )
+    try:
+        pdf_bytes = build_pdf(
+            prepared.pages,
+            layout=prepared.layout,
+            export_dpi=body.export_dpi,
+            **_render_kwargs(body, prepared),
+        )
+    except PluginError as exc:
+        # A user script, not a server bug: say which one and why.
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     filename = f"{_slugify(body.project_name or _default_pdf_basename())}.pdf"
     return Response(
         content=pdf_bytes,

@@ -259,3 +259,30 @@ export async function confirmTrueFullScreen(): Promise<void> {
   if (!window.__TAURI__) return;
   await window.__TAURI__.core.invoke("confirm_true_full_screen");
 }
+
+/** Native "Open" dialog for an export plugin (*.py). Null if canceled. */
+export async function invokePickPluginFile(): Promise<string | null> {
+  if (!window.__TAURI__) {
+    throw new Error("Not running inside Tauri");
+  }
+  return window.__TAURI__.core.invoke<string | null>("pick_plugin_file");
+}
+
+/** What install_plugin did: "exists" means a plugin of that file name is
+ *  already there and nothing was copied — ask, then call again with
+ *  overwrite. See src-tauri/src/export_plugins.rs. */
+export type PluginInstallOutcome =
+  | { status: "installed"; path: string }
+  | { status: "exists"; path: string };
+
+/** Copies a plugin file into the generation server's plugins folder.
+ *  Only for a server on this machine (Local mode, or a loopback server):
+ *  the copy is a local file operation, never an upload — the server has
+ *  no way to receive plugin code over HTTP, by design. */
+export async function invokeInstallPlugin(
+  source: string,
+  pluginsDir: string,
+  overwrite: boolean,
+): Promise<PluginInstallOutcome> {
+  return invokeCommand<PluginInstallOutcome>("install_plugin", { source, pluginsDir, overwrite });
+}
