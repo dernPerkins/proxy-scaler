@@ -29,6 +29,30 @@ def _child(code: str):
     )
 
 
+# A child dying of a native crash, faulthandler traceback and all.
+#
+# On macOS it is staged rather than real. A real one — any process that
+# dies of SIGSEGV — is picked up by the system's crash reporter, which
+# files a report and puts up a "Python quit unexpectedly" dialog on the
+# developer's screen for every run of these tests. So there the signal is
+# ignored underneath faulthandler: its handler still prints the genuine
+# "Fatal Python error" traceback, the re-raised signal then does nothing,
+# and the child kills itself with SIGKILL, which no crash reporter
+# watches. What run_probe sees is the same — that output on stderr, and a
+# child killed by a signal.
+if sys.platform == "darwin":
+    _CRASH = (
+        "import faulthandler, os, signal\n"
+        "faulthandler.disable()\n"
+        "signal.signal(signal.SIGSEGV, signal.SIG_IGN)\n"
+        "faulthandler.enable()\n"
+        "faulthandler._sigsegv()\n"
+        "os.kill(os.getpid(), signal.SIGKILL)\n"
+    )
+else:
+    _CRASH = "import faulthandler\nfaulthandler._sigsegv()\n"
+
+
 # --- collect(): what the child reports ---------------------------------------
 
 
@@ -120,7 +144,7 @@ def test_run_probe_reports_a_native_crash_with_its_traceback(capsys) -> None:
     """The real failure: a driver crashing natively inside the probe. The
     child's faulthandler output has to reach the server's stderr, which is
     the only place it can be read from on a user's machine."""
-    with _child("import faulthandler\nfaulthandler._sigsegv()\n"):
+    with _child(_CRASH):
         with pytest.raises(DeviceProbeFailed, match="without a result"):
             device_probe.run_probe()
     _, err = capsys.readouterr()
@@ -134,11 +158,10 @@ def test_run_probe_uses_a_result_printed_before_a_crash_and_warns(capsys, caplog
     the result is real and is used, but the crash is logged at WARNING,
     which Debug Mode's Only Errors level keeps."""
     code = (
-        "import faulthandler, json\n"
+        "import json\n"
         f"print({RESULT_MARKER!r} + json.dumps({{'kind': 'gpu', 'backend': 'cuda', "
         "'vulkan': True, 'webgpu': True}), flush=True)\n"
-        "faulthandler._sigsegv()\n"
-    )
+    ) + _CRASH
     with caplog.at_level("WARNING", logger="proxy_scaler.device_probe"), _child(code):
         result = device_probe.run_probe()
     assert result == {"kind": "gpu", "backend": "cuda", "vulkan": True, "webgpu": True}

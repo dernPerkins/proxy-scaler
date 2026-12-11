@@ -3237,6 +3237,8 @@ def test_page_images_job_archives_one_image_per_page(client: TestClient, tmp_pat
             # A4 at 100 DPI, and the file says so.
             assert page.size == (round(210 / 25.4 * 100), round(297 / 25.4 * 100))
             assert round(page.info["dpi"][0]) == 100
+            # Tagged sRGB, so no program has to guess what the numbers mean.
+            assert page.info.get("icc_profile")
 
     # Evicted on fetch.
     assert client.get(f"/api/pdf/jobs/{started['job_id']}").status_code == 404
@@ -3266,6 +3268,7 @@ def test_page_images_job_serves_pages_until_discarded(client: TestClient, tmp_pa
         with Image.open(io.BytesIO(resp.content)) as page:
             assert page.format == "JPEG"
             assert page.info["dpi"] == (100, 100)
+            assert page.info.get("icc_profile")
     assert client.get(f"/api/pdf/images/jobs/{job_id}/pages/1").status_code == 404
 
     job_dir = pdf_jobs.get(job_id).path

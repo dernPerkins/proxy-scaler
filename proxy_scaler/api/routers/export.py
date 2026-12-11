@@ -83,7 +83,7 @@ from proxy_scaler.api.schemas import (
 from proxy_scaler.dpi import bled_target_pixels, dpi_at_card_size
 from proxy_scaler.pdf_jobs import PdfRenderCanceled
 from proxy_scaler.pdf_layout import (
-    _JPEG_QUALITY,
+    CARD_EXPORT_JPEG_QUALITY,
     BackSource,
     PrintSlot,
     ReverseFill,
@@ -414,7 +414,7 @@ def _render_entry(
 
 def _encode(image: Image.Image, image_format: ExportImageFormatIn, dest: Path) -> None:
     if image_format is ExportImageFormatIn.JPG:
-        image.save(dest, format="JPEG", quality=_JPEG_QUALITY)
+        image.save(dest, format="JPEG", quality=CARD_EXPORT_JPEG_QUALITY)
     else:
         image.save(dest, format="PNG", compress_level=_PNG_COMPRESS_LEVEL)
 

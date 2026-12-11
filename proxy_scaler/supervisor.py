@@ -28,7 +28,7 @@ from pathlib import Path
 
 import requests
 
-from . import db, debuglog
+from . import db, debuglog, orphan_watch
 
 log = logging.getLogger(__name__)
 
@@ -180,10 +180,13 @@ def _spawn(cmd: list[str], *, env: dict[str, str] | None = None) -> subprocess.P
     individual control over each child via killpg/taskkill rather than
     relying on ambient signal propagation through a shared group."""
     kwargs: dict = {"cwd": str(ROOT)}
-    if env is not None:
-        full_env = dict(os.environ)
-        full_env.update(env)
-        kwargs["env"] = full_env
+    # Always an explicit environment: it names this process as the child's
+    # supervisor, which is how a child notices it has been orphaned (see
+    # orphan_watch).
+    full_env = dict(os.environ)
+    full_env.update(env or {})
+    full_env[orphan_watch.SUPERVISOR_PID_ENV] = str(os.getpid())
+    kwargs["env"] = full_env
     if IS_WINDOWS:
         # CREATE_NO_WINDOW is not cosmetic here, despite the name. When this
         # supervisor is itself started without a console window — which is

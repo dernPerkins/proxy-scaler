@@ -881,6 +881,23 @@ async fn shutdown_and_exit(app: AppHandle) {
     app.exit(0);
 }
 
+/// Quit the way closing the window does: ask the main window to close,
+/// which runs the CloseRequested handler in `main` — the quit prompt, then
+/// stopping the sidecar, then exit. With no window to ask (it never
+/// opened), straight to the teardown.
+pub(crate) fn request_quit(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        if window.close().is_ok() {
+            return;
+        }
+    }
+    if SHUTTING_DOWN.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(shutdown_and_exit(app));
+}
+
 fn main() {
     tauri::Builder::default()
         // First, before any other plugin, per the plugin's own docs — the

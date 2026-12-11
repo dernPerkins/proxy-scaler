@@ -27,6 +27,7 @@ export const PATCH_NOTES: PatchNotesEntry[] = [
     date: "December 2026",
     notes: [
       "Pages as images - the PDF tab is now the Print tab, and the ▾ beside Generate PDF makes the same pages as JPG or PNG images instead, one per page at your Export DPI: saved into a folder you pick, or as a single ZIP.",
+      "Truer colours in print - a PDF or page image now keeps the colour profile of the art it was made from, so custom and MPC Fill images made in a wider colour space (Adobe RGB, Display P3) print as the artist made them instead of coming out duller. PDFs and JPG pages are also saved at a much higher quality, as close to lossless as JPEG gets, so expect files around two and a half times the size.",
       "Debug Mode - App Settings (the gear) can now write a log file to help track down problems. Pick a Log Level (Only Errors, or Everything for the full detail), restart the app, and Open Log Folder shows you the file to send.",
       "Decklist Presets - save your upscale settings (model, DPIs, tile size, Skip Existing and Custom Upscale) as a preset on the Decklist tab, and pick one as the starting point for new projects, the same way Print and ZIP presets work.",
       "Project settings are now saved in a new format. Your projects are moved over automatically the first time this version opens them, and a copy of the old database is kept just in case. Once you're happy, you can delete it from App Settings (the gear).",

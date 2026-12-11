@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import db, debuglog, pipeline, timing_db
+from . import db, debuglog, orphan_watch, pipeline, timing_db
 from . import upscale
 from .dpi import ORIGINAL_MODEL
 
@@ -273,6 +273,9 @@ def main(
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     except (ValueError, OSError):  # non-main thread / exotic platform
         pass
+    # After the handler above: an orphaned worker stops itself with that
+    # same SIGTERM (see orphan_watch).
+    orphan_watch.start_if_supervised()
     fd = db.acquire_worker_lock(lock_path)
     if fd is None:
         # A previous worker (e.g. orphaned by a force-quit mid-task) can

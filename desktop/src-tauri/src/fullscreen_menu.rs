@@ -44,6 +44,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Wry};
 use crate::project_store;
 
 const TOGGLE_ID: &str = "view.true_full_screen";
+const QUIT_ID: &str = "app.quit";
 const MAIN_WINDOW: &str = "main";
 const EVENT: &str = "true-full-screen";
 /// Asks the frontend for the first-use warning (TrueFullScreenPrompt.tsx).
@@ -95,6 +96,8 @@ pub struct ScreenOutline {
 /// once from setup.
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::default(app)?;
+    replace_quit_item(app, &menu)?;
+    app.on_menu_event(on_menu_event);
     let view = menu.items()?.into_iter().find_map(|item| match item {
         MenuItemKind::Submenu(sub) if sub.text().ok().as_deref() == Some("View") => Some(sub),
         _ => None,
@@ -113,7 +116,6 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             screen_outline: Mutex::new(None),
             enabled: AtomicBool::new(true),
         });
-        app.on_menu_event(on_menu_event);
     }
     // Tauri's default menu has always had a View submenu on macOS; if a
     // future version drops it, the default menu still goes in unchanged.
@@ -157,9 +159,41 @@ pub fn refresh(app: &AppHandle) {
     }
 }
 
+/// Swap the app menu's stock Quit for one of ours.
+///
+/// The stock item calls AppKit's `terminate:` directly, and nothing can
+/// intercept that: the app gets no close request and no ExitRequested,
+/// only the final Exit, on which the shell plugin hard-kills the sidecar.
+/// So ⌘Q skipped the whole quit path — the prompt to name an unnamed
+/// project, and the graceful sidecar shutdown. Ours asks the window to
+/// close, exactly like its close button. (Dock > Quit and logging out
+/// still terminate directly; the sidecar's children look after themselves
+/// then — proxy_scaler/orphan_watch.py.)
+fn replace_quit_item(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
+    // The app menu is the first submenu, and Quit its last item.
+    let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() else {
+        return Ok(());
+    };
+    let Some(MenuItemKind::Predefined(stock_quit)) = app_menu.items()?.into_iter().last() else {
+        return Ok(());
+    };
+    let label = stock_quit.text().unwrap_or_default();
+    // Only ever the Quit item: if a future Tauri reorders its default
+    // menu, leave it alone rather than replace whatever is last.
+    if !label.starts_with("Quit") {
+        return Ok(());
+    }
+    let quit = MenuItem::with_id(app, QUIT_ID, label, true, Some("Cmd+Q"))?;
+    app_menu.remove(&stock_quit)?;
+    app_menu.append(&quit)?;
+    Ok(())
+}
+
 fn on_menu_event(app: &AppHandle, event: MenuEvent) {
-    if event.id().as_ref() == TOGGLE_ID {
-        toggle(app);
+    match event.id().as_ref() {
+        TOGGLE_ID => toggle(app),
+        QUIT_ID => crate::request_quit(app),
+        _ => {}
     }
 }
 

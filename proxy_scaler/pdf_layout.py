@@ -7,6 +7,7 @@ separation used elsewhere in this codebase.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import io
 import math
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -37,9 +38,25 @@ from .edge_extend import corner_radius_px, extend_edges
 # fpdf2 take its fast DCTDecode passthrough path instead: far smaller files,
 # and large embedded images are less likely to trigger a PDF viewer's own
 # performance-driven downsampling (which can look like pixelation even
-# though the underlying pixel data is untouched). Quality 92 is visually
-# indistinguishable from lossless for photographic content at normal zoom.
-_JPEG_QUALITY = 92
+# though the underlying pixel data is untouched).
+#
+# Quality 98 is as near lossless as JPEG usefully gets: measured on 1200
+# DPI cards, no pixel is more than 11 levels (of 255) from the source and
+# the average is under 1, at ~6.6MB a card — where true lossless is ~22MB
+# and quality 100 nearly doubles the size for the last half a level. The
+# art is not ours to degrade, so the bytes are spent. Shared by the JPG
+# page images (api/routers/pdf.py), which are these same pages.
+_JPEG_QUALITY = 98
+# What the card-image ZIP export has always used; it is not a print sheet
+# and keeps its own setting.
+CARD_EXPORT_JPEG_QUALITY = 92
+# Full colour resolution (4:4:4). Pillow's default at this quality halves
+# it in both directions (4:2:0), which is where most of a JPEG's colour
+# error comes from: saturated edges — red text on black, a coloured frame
+# line — bleed into their neighbours. Measured on 1200 DPI cards at
+# quality 92, keeping it costs ~27% more bytes and halves the worst pixel
+# error.
+_JPEG_SUBSAMPLING = 0
 BLEED_MM = 1.0
 
 # CARD_WIDTH_MM / CARD_HEIGHT_MM / MM_PER_IN live in dpi.py (imported above)
@@ -2159,6 +2176,88 @@ def _bled_card(face: FaceResult, *, export_dpi: int, bleed_mm: float) -> Image.I
     return add_bleed(img, dpi=export_dpi, bleed_mm=bleed_mm, radius_px=radius)
 
 
+# --- Colour profiles ---------------------------------------------------------
+#
+# Nothing here ever converts a card's colours to make a PDF: the numbers in
+# the artist's file are the numbers that are embedded. What those numbers
+# *mean* is the file's ICC profile, where it has one — and most art has
+# none (Scryfall's, and everything upscaled), which every reader takes for
+# sRGB. But a custom or MPC Fill image can be Adobe RGB or Display P3, and
+# its numbers read as sRGB come out visibly duller than the artist made
+# them. So the profile travels with the pixels: build_pdf embeds each card
+# with its own, render_page_images tags the page.
+
+
+def _rgb_profile(path: Path) -> bytes | None:
+    """The ICC profile embedded in an image file, if it is one that can
+    describe RGB pixels. Read from the file's header; no pixel is decoded.
+
+    None for no profile, an unreadable file, or a profile for some other
+    colour model — a CMYK press profile left on an RGB PNG by an export
+    gone wrong says nothing true about the pixels, and the file is treated
+    as the untagged RGB it effectively is."""
+    try:
+        with Image.open(path) as raw:
+            profile = raw.info.get("icc_profile")
+    except (OSError, ValueError):
+        return None
+    if not isinstance(profile, bytes) or len(profile) < 128:
+        return None
+    # ICC header: data colour space at byte 16, the 'acsp' signature at 36.
+    if profile[16:20] != b"RGB " or profile[36:40] != b"acsp":
+        return None
+    return profile
+
+
+def _source_profile(source: Path, face: FaceResult | None) -> bytes | None:
+    """The profile a placed image's pixels are in. An upscaled card is
+    written without the profile of the art it was made from — the model
+    works on the bare numbers, so its output is in the same space — and
+    the original still knows it."""
+    profile = _rgb_profile(source)
+    if profile is None and face is not None and face.original_path != source:
+        profile = _rgb_profile(face.original_path)
+    return profile
+
+
+@functools.lru_cache(maxsize=64)
+def _is_srgb(profile: bytes | None) -> bool:
+    """Whether pixels with this profile can sit on an sRGB page as they
+    are. No profile counts: untagged is sRGB to every reader. There are
+    many sRGB profiles (the IEC one, GIMP's, Pillow's…) that differ in
+    bytes and not in meaning, hence the name test."""
+    if profile is None:
+        return True
+    try:
+        from PIL import ImageCms
+
+        described = ImageCms.getProfileDescription(ImageCms.ImageCmsProfile(io.BytesIO(profile)))
+    except Exception:  # noqa: BLE001 — no LittleCMS, or a profile it can't read
+        # Can't tell, and couldn't convert either: leave the pixels alone.
+        return True
+    return "srgb" in described.lower()
+
+
+def _to_srgb(image: Image.Image, profile: bytes) -> Image.Image:
+    """`image` as sRGB pixels that look the same. Only for a page image
+    that has to hold art in two colour spaces at once (see
+    render_page_images); the image is returned as it is if the conversion
+    can't be done."""
+    try:
+        from PIL import ImageCms
+
+        converted = ImageCms.profileToProfile(
+            image,
+            ImageCms.ImageCmsProfile(io.BytesIO(profile)),
+            ImageCms.createProfile("sRGB"),
+            renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC,
+            outputMode="RGB",
+        )
+    except Exception:  # noqa: BLE001
+        return image
+    return converted if converted is not None else image
+
+
 def _cell_image(
     source: Path,
     face: FaceResult | None,
@@ -2406,7 +2505,16 @@ def build_pdf(
             source, face, back, export_dpi=export_dpi, bleed_mm=layout.bleed_mm, rotate=rotate
         )
         buf = io.BytesIO()
-        image.save(buf, format="JPEG", quality=_JPEG_QUALITY)
+        # With the source's own colour profile: fpdf2 reads it back off the
+        # JPEG and embeds the card as ICCBased rather than DeviceRGB, so a
+        # wide-gamut image is still wide-gamut in the PDF.
+        image.save(
+            buf,
+            format="JPEG",
+            quality=_JPEG_QUALITY,
+            subsampling=_JPEG_SUBSAMPLING,
+            icc_profile=_source_profile(source, face),
+        )
         data = buf.getvalue()
         cache[key] = data
         if on_progress is not None:
@@ -2682,21 +2790,40 @@ def render_page_images(
     so the caller encodes and drops each page before the next is built.
 
     `checkpoint()` is called before each card image's expensive work and
-    may raise to abort (pdf_jobs.PdfRenderCanceled does)."""
+    may raise to abort (pdf_jobs.PdfRenderCanceled does).
+
+    Colour: an image file has one colour profile, where a PDF page can
+    give every card its own. A page whose cards all carry the same
+    profile is that page, pixels untouched, with the profile in
+    `image.info["icc_profile"]` for the caller to save. Otherwise the page
+    is sRGB — what untagged art is, so nearly always, and again nothing is
+    touched — and only a card in some other space sharing a page with
+    sRGB art is converted to it, so that it still looks as its artist
+    made it. `info` has no profile then; the caller tags sRGB."""
     guides = guides or GuideVisibility()
     back_layout = back_layout or layout
     back_images = back_images or {}
     px_per_mm = export_dpi / MM_PER_IN
     rotate_backs = back_pages_are_rotated(layout, flip_edge)
 
-    cache: dict[tuple[Path, bool], Image.Image] = {}
+    cache: dict[tuple[Path, bool, bool], Image.Image] = {}
     cached_bytes = 0
+    profiles: dict[Path, bytes | None] = {}
+
+    def profile_of(source: Path, face: FaceResult | None) -> bytes | None:
+        if source not in profiles:
+            profiles[source] = _source_profile(source, face)
+        return profiles[source]
 
     def cell_image(
-        source: Path, face: FaceResult | None, back: BackSource | None, rotate: bool
+        source: Path,
+        face: FaceResult | None,
+        back: BackSource | None,
+        rotate: bool,
+        to_srgb: bool,
     ) -> Image.Image:
         nonlocal cached_bytes
-        key = (source, rotate)
+        key = (source, rotate, to_srgb)
         image = cache.pop(key, None)
         if image is None:
             if checkpoint is not None:
@@ -2706,6 +2833,8 @@ def render_page_images(
             )
             if image.mode != "RGB":  # convert() copies even when there is nothing to do
                 image = image.convert("RGB")
+            if to_srgb:
+                image = _to_srgb(image, profile_of(source, face) or b"")
             cached_bytes += image.width * image.height * 3
         # Re-inserted either way, so the dict's order is least recently
         # used first and eviction takes from the front.
@@ -2724,15 +2853,24 @@ def render_page_images(
     ):
         page_layout = back_layout if is_back else layout
         page = Image.new("RGB", page_image_pixels(page_layout, export_dpi), (255, 255, 255))
-        for x, y, source, face, back in _placed_cells(
-            cells,
-            is_back=is_back,
-            page_layout=page_layout,
-            back_images=back_images,
-            default_back_hash=default_back_hash,
-            reverse_fill=reverse_fill,
-        ):
-            image = cell_image(source, face, back, is_back and rotate_backs)
+        placed = list(
+            _placed_cells(
+                cells,
+                is_back=is_back,
+                page_layout=page_layout,
+                back_images=back_images,
+                default_back_hash=default_back_hash,
+                reverse_fill=reverse_fill,
+            )
+        )
+        on_page = {profile_of(source, face) for _, _, source, face, _ in placed}
+        shared = next(iter(on_page)) if len(on_page) == 1 else None
+        if shared is not None:
+            # One space for the whole page: it is the page's.
+            page.info["icc_profile"] = shared
+        for x, y, source, face, back in placed:
+            foreign = shared is None and not _is_srgb(profile_of(source, face))
+            image = cell_image(source, face, back, is_back and rotate_backs, foreign)
             x0, y0 = round(x * px_per_mm), round(y * px_per_mm)
             box = (
                 round((x + page_layout.bled_card_w_mm) * px_per_mm) - x0,

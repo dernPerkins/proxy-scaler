@@ -3153,6 +3153,160 @@ def test_render_page_images_orders_and_marks_back_pages(tmp_path) -> None:
     assert last_back.getpixel((xs[0], y)) == (255, 255, 255)
 
 
+# --- Colour profiles: the artist's numbers, and what they mean, survive -------
+
+
+def _icc(name: str) -> bytes:
+    """A real RGB ICC profile distinct from sRGB's bytes, labelled `name`.
+    Built from sRGB's own (Pillow can't make Adobe RGB), so only the bytes
+    and the description differ — which is all the plumbing looks at."""
+    from PIL import ImageCms
+
+    data = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    # The description is stored as UTF-16.
+    old = "sRGB built-in".encode("utf-16-be")
+    assert old in data
+    return data.replace(old, name.ljust(13)[:13].encode("utf-16-be"))
+
+
+def _profiled_face(tmp_path, name: str, profile: bytes | None, color=(200, 40, 40)) -> FaceResult:
+    face = _page_image_face(tmp_path)
+    face.out_path = face.original_path = tmp_path / f"{name}.png"
+    Image.new("RGB", (100, 140), color).save(face.out_path, icc_profile=profile)
+    return face
+
+
+def test_rgb_profile_ignores_a_profile_that_is_not_rgb(tmp_path) -> None:
+    from proxy_scaler.pdf_layout import _rgb_profile
+
+    wide = _icc("Wide Gamut X")
+    assert _rgb_profile(_profiled_face(tmp_path, "wide", wide).out_path) == wide
+    assert _rgb_profile(_profiled_face(tmp_path, "none", None).out_path) is None
+    # A CMYK press profile on an RGB PNG (seen in the wild) describes
+    # nothing about its pixels.
+    cmyk = wide[:16] + b"CMYK" + wide[20:]
+    assert _rgb_profile(_profiled_face(tmp_path, "cmyk", cmyk).out_path) is None
+    assert _rgb_profile(tmp_path / "missing.png") is None
+
+
+def test_build_pdf_embeds_each_card_with_its_own_profile(tmp_path) -> None:
+    wide = _icc("Wide Gamut X")
+    layout = resolve_page_layout(page_w_mm=210, page_h_mm=297, cols=3, rows=3)
+    slots = [
+        PrintSlot(front=_profiled_face(tmp_path, "wide", wide), reverse=None),
+        PrintSlot(front=_profiled_face(tmp_path, "plain", None, color=(40, 200, 40)), reverse=None),
+    ]
+    data = build_pdf(paginate(slots, 9), layout=layout, export_dpi=100, guides=_no_guides())
+    # One ICCBased image and one plain DeviceRGB one; the profile itself is
+    # in the file once.
+    assert data.count(b"/ICCBased") == 1
+    assert data.count(b"/ColorSpace /DeviceRGB") == 1
+
+    untagged = build_pdf(paginate(slots[1:], 9), layout=layout, export_dpi=100, guides=_no_guides())
+    assert b"/ICCBased" not in untagged
+
+
+def test_build_pdf_takes_an_upscaled_cards_profile_from_its_original(tmp_path) -> None:
+    """The upscaler writes no profile; the art it worked from has it."""
+    wide = _icc("Wide Gamut X")
+    original = _profiled_face(tmp_path, "original", wide)
+    upscaled = _profiled_face(tmp_path, "upscaled", None)
+    upscaled.original_path = original.out_path
+    layout = resolve_page_layout(page_w_mm=210, page_h_mm=297, cols=3, rows=3)
+    data = build_pdf(
+        paginate([PrintSlot(front=upscaled, reverse=None)], 9),
+        layout=layout,
+        export_dpi=100,
+        guides=_no_guides(),
+    )
+    assert b"/ICCBased" in data
+
+
+def test_build_pdf_keeps_full_colour_resolution(tmp_path) -> None:
+    import io as _io
+
+    layout = resolve_page_layout(page_w_mm=210, page_h_mm=297, cols=3, rows=3)
+    data = build_pdf(
+        paginate([PrintSlot(front=_page_image_face(tmp_path), reverse=None)], 9),
+        layout=layout,
+        export_dpi=100,
+        guides=_no_guides(),
+    )
+    start = data.index(b"\xff\xd8\xff")
+    with Image.open(_io.BytesIO(data[start : data.index(b"endstream", start)])) as jpeg:
+        # 4:4:4 — every component sampled 1x1.
+        assert {layer[1:3] for layer in jpeg.layer} == {(1, 1)}
+
+
+def test_page_image_carries_the_profile_its_cards_share(tmp_path) -> None:
+    wide = _icc("Wide Gamut X")
+    layout = resolve_page_layout(page_w_mm=210, page_h_mm=297, cols=3, rows=3)
+    face = _profiled_face(tmp_path, "wide", wide)
+    [(_, page)] = render_page_images(
+        paginate([PrintSlot(front=face, reverse=None)] * 2, 9),
+        layout=layout,
+        export_dpi=100,
+        guides=_no_guides(),
+    )
+    assert page.info["icc_profile"] == wide
+    # Pixels untouched: the card's red is still the file's red.
+    x = round((layout.margin_x_mm + 30) / 25.4 * 100)
+    y = round((layout.margin_y_mm + 40) / 25.4 * 100)
+    assert page.getpixel((x, y)) == (200, 40, 40)
+
+    [(_, plain)] = render_page_images(
+        paginate([PrintSlot(front=_profiled_face(tmp_path, "plain", None), reverse=None)], 9),
+        layout=layout,
+        export_dpi=100,
+        guides=_no_guides(),
+    )
+    assert "icc_profile" not in plain.info
+
+
+def test_page_image_of_mixed_spaces_is_srgb_with_the_odd_card_converted(
+    tmp_path, monkeypatch
+) -> None:
+    from proxy_scaler import pdf_layout
+
+    wide = _icc("Wide Gamut X")
+    converted: list[bytes] = []
+
+    def fake_to_srgb(image, profile):
+        converted.append(profile)
+        return Image.new("RGB", image.size, (1, 2, 3))
+
+    monkeypatch.setattr(pdf_layout, "_to_srgb", fake_to_srgb)
+    layout = resolve_page_layout(page_w_mm=210, page_h_mm=297, cols=3, rows=3)
+    slots = [
+        PrintSlot(front=_profiled_face(tmp_path, "wide", wide), reverse=None),
+        PrintSlot(front=_profiled_face(tmp_path, "plain", None, color=(40, 200, 40)), reverse=None),
+    ]
+    [(_, page)] = render_page_images(
+        paginate(slots, 9), layout=layout, export_dpi=100, guides=_no_guides()
+    )
+    assert "icc_profile" not in page.info
+    assert converted == [wide]
+    y = round((layout.margin_y_mm + 40) / 25.4 * 100)
+    first = round((layout.margin_x_mm + 30) / 25.4 * 100)
+    second = round((layout.margin_x_mm + layout.cell_w_mm + 30) / 25.4 * 100)
+    assert page.getpixel((first, y)) == (1, 2, 3)
+    assert page.getpixel((second, y)) == (40, 200, 40)
+
+
+def test_to_srgb_changes_wide_gamut_numbers_and_leaves_srgb_alone() -> None:
+    from PIL import ImageCms
+
+    from proxy_scaler.pdf_layout import _is_srgb, _to_srgb
+
+    srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    assert _is_srgb(None) and _is_srgb(srgb)
+    assert not _is_srgb(_icc("Wide Gamut X"))
+    image = Image.new("RGB", (4, 4), (200, 40, 40))
+    assert _to_srgb(image, srgb).getpixel((0, 0)) == (200, 40, 40)
+    # Not a profile at all: the pixels are left as they are.
+    assert _to_srgb(image, b"nonsense") is image
+
+
 def test_render_page_images_checkpoint_can_abort(tmp_path) -> None:
     face = _page_image_face(tmp_path)
     layout = resolve_page_layout(page_w_mm=210, page_h_mm=297, cols=3, rows=3)

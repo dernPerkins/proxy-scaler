@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import errno
+import functools
 import io
 import os
 import re
@@ -1027,21 +1028,54 @@ def page_image_names(
     ]
 
 
+@functools.cache
+def _srgb_profile() -> bytes | None:
+    """An sRGB ICC profile for a page image whose art names no other, or
+    None where Pillow was built without LittleCMS (the image is then
+    written untagged, as it would be anyway).
+
+    Card art is sRGB unless its file says otherwise — Scryfall's, and
+    everything upscaled from it — but a page image that doesn't
+    say so either is left to each program's guess: some assume sRGB, some
+    send the numbers straight to the display or printer, and the same
+    pixels come out a slightly different colour from one to the next (and
+    from the PDF beside them). Naming the profile takes the guess away;
+    it changes no pixel."""
+    try:
+        from PIL import ImageCms
+
+        return ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    except Exception:  # noqa: BLE001 — a missing tag is not worth failing a render over
+        return None
+
+
 def _save_page_image(
     image: Image.Image, image_format: PageImageFormatIn, dest: Path | IO[bytes], *, dpi: int
 ) -> None:
     """The DPI is written into the file: it is what makes the image open
-    at the sheet's true size, where a print dialog would otherwise guess."""
+    at the sheet's true size, where a print dialog would otherwise guess.
+    So is the colour profile: the one render_page_images found the page's
+    art to be in, or sRGB."""
+    profile = image.info.get("icc_profile") or _srgb_profile()
     if image_format is PageImageFormatIn.JPG:
         # 4:4:4, not libjpeg's default 4:2:0: here the guides are pixels
         # too, and halving the chroma smears a thin green or red line into
         # the paper around it. ~25% larger for it.
         image.save(
-            dest, format="JPEG", quality=_JPEG_QUALITY, subsampling=0, dpi=(dpi, dpi)
+            dest,
+            format="JPEG",
+            quality=_JPEG_QUALITY,
+            subsampling=0,
+            dpi=(dpi, dpi),
+            icc_profile=profile,
         )
     else:
         image.save(
-            dest, format="PNG", compress_level=_PAGE_PNG_COMPRESS_LEVEL, dpi=(dpi, dpi)
+            dest,
+            format="PNG",
+            compress_level=_PAGE_PNG_COMPRESS_LEVEL,
+            dpi=(dpi, dpi),
+            icc_profile=profile,
         )
 
 

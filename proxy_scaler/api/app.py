@@ -10,7 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 
-from proxy_scaler import debuglog
+from proxy_scaler import debuglog, orphan_watch
 
 # Before the routers import their modules. Non-frozen runs reach this as
 # `python -m uvicorn proxy_scaler.api:app`, with no other setup point; a
@@ -37,6 +37,10 @@ from proxy_scaler.api.routers import (  # noqa: E402 — after logging setup
 log = logging.getLogger(__name__)
 
 app = FastAPI(title="proxy-scaler API")
+
+# Under a supervisor, don't outlive it (see orphan_watch). Inert anywhere
+# else: `make api-dev`, the tests, a remote server run by hand.
+orphan_watch.start_if_supervised()
 
 if debuglog.DEBUG:
 
