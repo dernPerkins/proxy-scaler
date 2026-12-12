@@ -133,6 +133,10 @@ type LayoutSettings = Omit<PdfLayoutRequest, "project_tag" | "entries" | "projec
 // as a single ZIP.
 type PrintOutput = "pdf" | "jpg" | "jpg-zip" | "png" | "png-zip";
 
+// The progress modal's closing view for every Generate option: it stays
+// up until dismissed, so a finished job is seen (see DownloadCompletion).
+const GENERATION_COMPLETE = "Generation Complete";
+
 const IMAGE_OUTPUTS: { key: Exclude<PrintOutput, "pdf">; label: string }[] = [
   { key: "jpg", label: "Generate JPGs" },
   { key: "jpg-zip", label: "Generate JPGs in ZIP" },
@@ -673,7 +677,7 @@ export default function PdfPage() {
         await awaitRenderJob(started.job_id, "Rendering PDF…");
         // A plain GET, so Rust can stream it straight to disk.
         return { url: generationApi.pdfJobResultUrl(started.job_id) };
-      }, savePath);
+      }, { path: savePath, complete: { title: GENERATION_COMPLETE, open: "pdf" } });
     } catch (err) {
       // Cancelling is a normal outcome, not something to show as an error.
       if (err instanceof DownloadCanceled || err instanceof UploadCanceled) return;
@@ -761,7 +765,10 @@ export default function PdfPage() {
           const started = await start();
           return { url: generationApi.pageImagesJobResultUrl(started.job_id) };
         },
-        where ? joinPath(where.folder, where.files[0]) : undefined,
+        {
+          path: where ? joinPath(where.folder, where.files[0]) : undefined,
+          complete: { title: GENERATION_COMPLETE, open: "reveal" },
+        },
       );
       return;
     }
@@ -782,6 +789,7 @@ export default function PdfPage() {
         if (jobId != null) void generationApi.discardPageImagesJob(jobId).catch(() => {});
       },
       where?.folder,
+      { title: GENERATION_COMPLETE },
     );
   }
 

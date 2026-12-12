@@ -4621,6 +4621,19 @@ html.modal-open {
   font-size: 13px;
 }
 
+/* ---------- the progress modal's complete view (DownloadProgressModal) ---------- */
+.download-complete-files {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.download-complete-folder {
+  flex: none;
+  margin: 6px 0 16px;
+  color: var(--text-muted);
+}
+
 /* ---------- settings presets (PresetBar / PresetManagerDialog) ---------- */
 /* The preset dropdown with its Save (+) and Manage (gear) buttons on the
    same line; the dropdown takes whatever width the buttons leave. */

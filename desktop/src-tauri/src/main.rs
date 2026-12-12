@@ -519,6 +519,70 @@ fn open_directory(app: AppHandle, target: String) -> Result<(), String> {
     app.shell().open(dir.to_string_lossy(), None).map_err(|e| e.to_string())
 }
 
+/// Opens a finished PDF in whatever the OS opens PDFs with — the
+/// "Open PDF" button on the Generation Complete view.
+///
+/// PDFs only, and only an existing file at an absolute path: this hands a
+/// path to the OS's "open", which for another kind of file can mean "run
+/// it". The webview has no business asking for that.
+#[tauri::command]
+fn open_file(app: AppHandle, target: String) -> Result<(), String> {
+    let path = std::path::PathBuf::from(&target);
+    if !path.is_absolute() {
+        return Err(format!("refusing to open non-absolute path: {target}"));
+    }
+    let is_pdf = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    if !is_pdf {
+        return Err(format!("refusing to open a file that is not a PDF: {target}"));
+    }
+    if !path.is_file() {
+        return Err(format!("{target} is no longer there"));
+    }
+    #[allow(deprecated)]
+    app.shell().open(path.to_string_lossy(), None).map_err(|e| e.to_string())
+}
+
+/// Shows a saved file in the OS file manager, selected where the file
+/// manager can do that (Finder, Explorer). Elsewhere, and for a file that
+/// has since been moved, its folder is opened instead.
+#[tauri::command]
+fn reveal_in_folder(app: AppHandle, target: String) -> Result<(), String> {
+    let path = std::path::PathBuf::from(&target);
+    if !path.is_absolute() {
+        return Err(format!("refusing to reveal non-absolute path: {target}"));
+    }
+    if path.exists() {
+        #[cfg(target_os = "macos")]
+        {
+            return std::process::Command::new("open")
+                .arg("-R")
+                .arg(&path)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            // One argument, comma and all: that is explorer's own syntax.
+            let mut select = std::ffi::OsString::from("/select,");
+            select.push(&path);
+            return std::process::Command::new("explorer")
+                .arg(select)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+        }
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("{target} has no folder to open"))?;
+    #[allow(deprecated)]
+    app.shell().open(parent.to_string_lossy(), None).map_err(|e| e.to_string())
+}
+
 /// Opens an interactive SSH session to `host` in a new terminal window,
 /// cd'd into `path` — the Remote-mode counterpart of open_directory.
 /// An earlier shape handed the OS an `sftp://host/path` URL instead, but
@@ -960,6 +1024,8 @@ fn main() {
             pick_folder,
             existing_files,
             open_directory,
+            open_file,
+            reveal_in_folder,
             open_remote_terminal,
             download_to_path,
             cancel_download,

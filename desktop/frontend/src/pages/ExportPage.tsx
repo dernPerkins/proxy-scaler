@@ -42,6 +42,10 @@ import SidebarColumn from "../components/SidebarColumn";
 // Same cadence as the PDF tab's job polling.
 const POLL_INTERVAL_MS = 400;
 
+// The progress modal's closing view: an export is a job people walk away
+// from, so it stays up to say it finished and where the ZIP went.
+const EXPORT_COMPLETE = { title: "Export Complete", open: "reveal" } as const;
+
 // MakePlayingCards.com's spec: 63x88 mm trim, 69x94 mm with bleed.
 const MPC_BLEED_MM = 3;
 
@@ -182,10 +186,11 @@ export default function ExportPage() {
         // export — Rust POSTs the body and streams the archive to disk.
         // Only ever the verbatim PNG copy here (the options are inert),
         // which is disk-speed, so there's nothing to poll anyway.
-        await runDownload(zipFilename(projectName), {
-          url: generationApi.exportZipUrl(),
-          body,
-        });
+        await runDownload(
+          zipFilename(projectName),
+          { url: generationApi.exportZipUrl(), body },
+          { complete: EXPORT_COMPLETE },
+        );
         return;
       }
       // Otherwise the PDF tab's job loop: adding bleed or converting to
@@ -221,7 +226,7 @@ export default function ExportPage() {
           await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
         }
         return { url: generationApi.exportZipJobResultUrl(started.job_id) };
-      });
+      }, { complete: EXPORT_COMPLETE });
     } catch (err) {
       // Cancelling is a normal outcome, not something to show as an error.
       if (err instanceof DownloadCanceled || err instanceof UploadCanceled) return;

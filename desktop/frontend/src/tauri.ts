@@ -127,6 +127,24 @@ export async function invokeOpenDirectory(target: string): Promise<void> {
   await window.__TAURI__.core.invoke<void>("open_directory", { target });
 }
 
+/** Opens a saved PDF in the OS's default PDF app (main.rs::open_file —
+ *  PDFs only, by design). */
+export async function invokeOpenFile(target: string): Promise<void> {
+  if (!window.__TAURI__) {
+    throw new Error("Not running inside Tauri");
+  }
+  await window.__TAURI__.core.invoke<void>("open_file", { target });
+}
+
+/** Shows a saved file in the OS file manager, selected where it can be
+ *  (main.rs::reveal_in_folder). */
+export async function invokeRevealInFolder(target: string): Promise<void> {
+  if (!window.__TAURI__) {
+    throw new Error("Not running inside Tauri");
+  }
+  await window.__TAURI__.core.invoke<void>("reveal_in_folder", { target });
+}
+
 /** Opens a terminal window running an SSH session to `host`, cd'd into
  *  `path` on the remote machine (see main.rs::open_remote_terminal).
  *  Best-effort: needs an ssh client, key access per ~/.ssh/config, and —

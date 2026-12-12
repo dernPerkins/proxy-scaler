@@ -36,7 +36,35 @@ export type DownloadPhase =
       /** What is being counted; "Card image" unless said otherwise. */
       unit?: string;
     }
-  | { kind: "transferring"; downloaded: number; total: number | null };
+  | { kind: "transferring"; downloaded: number; total: number | null }
+  | {
+      /** The work is done and saved; the modal stays up to say so until
+       *  the user dismisses it (dismissDownload). Only for a caller that
+       *  asked — see DownloadCompletion. */
+      kind: "complete";
+      title: string;
+      /** The file names written, in order. */
+      files: string[];
+      /** Where they went; null in a plain browser, which has no say. */
+      folder: string | null;
+      /** The one file's full path, when it is one file. */
+      path: string | null;
+      /** What the view can offer: open the PDF, show the file in its
+       *  folder, or open the folder of files. null offers nothing. */
+      open: "pdf" | "reveal" | "folder" | null;
+    };
+
+/** Asks runDownload / runFolderDownload to end on a "complete" view
+ *  instead of closing the modal: for the long jobs someone walks away
+ *  from, and the quick ones that would otherwise flash past. A download
+ *  without this closes on its own, as a single card image should. */
+export interface DownloadCompletion {
+  /** "Generation Complete", "Export Complete". */
+  title: string;
+  /** For a single file: offer to open it (a PDF) or to show it in its
+   *  folder. A folder of files always offers the folder. */
+  open?: "pdf" | "reveal";
+}
 
 export interface DownloadStatus {
   filename: string;
@@ -82,6 +110,15 @@ export function setDownloadPhase(phase: DownloadPhase): void {
   notify();
 }
 
+/** Close the modal's "complete" view, releasing the lock it was still
+ *  holding. Nothing else may end a download: while work is running the
+ *  modal is deliberately undismissable. */
+export function dismissDownload(): void {
+  if (downloadStatus?.phase.kind !== "complete") return;
+  downloadStatus = null;
+  notify();
+}
+
 /** The name the modal shows, once the save dialog has settled it. */
 export function setDownloadFilename(filename: string): void {
   if (!downloadStatus) return;
@@ -94,6 +131,21 @@ export function setDownloadFilename(filename: string): void {
 function basename(path: string): string {
   const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   return cut === -1 ? path : path.slice(cut + 1);
+}
+
+/** Everything before the last path segment; "" if there is none. */
+function dirname(path: string): string {
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return cut <= 0 ? path.slice(0, cut + 1) : path.slice(0, cut);
+}
+
+/** End a successful download on the complete view. The status — and so
+ *  the single-flight lock — outlives the function that called this, until
+ *  dismissDownload; the overlay is still up, so nothing can start. */
+function showComplete(phase: Extract<DownloadPhase, { kind: "complete" }>): void {
+  if (!downloadStatus) return;
+  downloadStatus = { filename: downloadStatus.filename, phase };
+  notify();
 }
 
 export function setDownloadCancel(cancel: (() => void) | undefined): void {
@@ -158,10 +210,11 @@ let nextDownloadId = 0;
  * Asking for the location first means the user can walk away instead of
  * being interrupted by a dialog once the render finally finishes.
  *
- * `chosenPath` is where to save when the caller has already asked (the
+ * `options.path` is where to save when the caller has already asked (the
  * Print tab's own save dialog): the OS Save dialog is skipped, and
  * whatever is at that path is replaced — the caller's dialog is what
- * warned about that.
+ * warned about that. `options.complete` ends a successful download on
+ * the complete view (see DownloadCompletion) instead of closing.
  *
  * Throws DownloadCanceled if the user aborts; resolves normally when they
  * dismiss the save dialog.
@@ -169,7 +222,7 @@ let nextDownloadId = 0;
 export async function runDownload(
   filename: string,
   source: DownloadSource | (() => Promise<DownloadSource>),
-  chosenPath?: string,
+  options: { path?: string; complete?: DownloadCompletion } = {},
 ): Promise<void> {
   if (downloadStatus) {
     throw new Error(
@@ -181,16 +234,29 @@ export async function runDownload(
 
   const downloadId = `dl-${++nextDownloadId}`;
   let unlisten: (() => void) | undefined;
+  let completed = false;
+  const { complete } = options;
   try {
     await waitForServerReady();
 
     if (!isTauri()) {
       const resolved = typeof source === "function" ? await source() : source;
       await downloadViaBrowser(resolved, filename);
+      if (complete) {
+        showComplete({
+          kind: "complete",
+          title: complete.title,
+          files: [filename],
+          folder: null,
+          path: null,
+          open: null,
+        });
+        completed = true;
+      }
       return;
     }
 
-    const path = chosenPath ?? (await invokePickSavePath(filename));
+    const path = options.path ?? (await invokePickSavePath(filename));
     if (path == null) return; // dismissed the save dialog — not an error
     // `filename` was only the save dialog's suggestion; the user may have
     // renamed it there. The modal shows what is actually being written.
@@ -218,10 +284,23 @@ export async function runDownload(
       body: resolved.body,
     });
     if (!saved) throw new DownloadCanceled();
+    if (complete) {
+      showComplete({
+        kind: "complete",
+        title: complete.title,
+        files: [basename(path)],
+        folder: dirname(path),
+        path,
+        open: complete.open ?? null,
+      });
+      completed = true;
+    }
   } finally {
     unlisten?.();
-    downloadStatus = null;
-    notify();
+    if (!completed) {
+      downloadStatus = null;
+      notify();
+    }
   }
 }
 
@@ -263,6 +342,7 @@ export async function runFolderDownload(
   prepare: () => Promise<FolderDownloadFile[]>,
   finished?: () => void,
   chosenFolder?: string,
+  complete?: DownloadCompletion,
 ): Promise<void> {
   if (downloadStatus) {
     throw new Error(
@@ -273,6 +353,7 @@ export async function runFolderDownload(
   notify();
 
   let prepared = false;
+  let completed = false;
   try {
     await waitForServerReady();
 
@@ -325,9 +406,22 @@ export async function runFolderDownload(
       }
       if (!saved) throw new DownloadCanceled();
     }
+    if (complete) {
+      showComplete({
+        kind: "complete",
+        title: complete.title,
+        files: files.map((file) => file.filename),
+        folder,
+        path: null,
+        open: folder == null ? null : "folder",
+      });
+      completed = true;
+    }
   } finally {
     if (prepared) finished?.();
-    downloadStatus = null;
-    notify();
+    if (!completed) {
+      downloadStatus = null;
+      notify();
+    }
   }
 }
