@@ -32,6 +32,7 @@ import type {
   LibraryStatus,
   LibraryUpscaleRequest,
   ModelOption,
+  PageImageNames,
   PageImagesJobRequest,
   PageImagesJobStarted,
   PdfJobRequest,
@@ -289,6 +290,13 @@ export const generationApi = {
   // the result differ: one ZIP for an archived job, or each page by index
   // for one saved into a folder — which the client then discards, since
   // nothing else tells the server the pages have all been collected.
+  // The names a job for this request would write — no render. Asked
+  // before one starts, to show them and check the folder for them.
+  pageImageNames: (body: PageImagesJobRequest) =>
+    request<PageImageNames>("/api/pdf/images/names", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   startPageImagesJob: (body: PageImagesJobRequest) =>
     request<PageImagesJobStarted>("/api/pdf/images/jobs", {
       method: "POST",

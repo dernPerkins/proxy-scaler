@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import ConfirmDialog from "../components/ConfirmDialog";
+import SavePageImagesDialog, {
+  type SavePageImagesChoice,
+} from "../components/SavePageImagesDialog";
 import ModelSelect from "../components/ModelSelect";
 import SelectMenu from "../components/SelectMenu";
 import SplitButton from "../components/SplitButton";
@@ -47,11 +50,13 @@ import type {
   FlipEdge,
   InsetUnit,
   PageImageFormat,
+  PageImagesJobRequest,
   PageOrder,
   PdfLayoutRequest,
   ReverseFill,
 } from "../api/types";
 import { toast } from "../toasts";
+import { isTauri } from "../tauri";
 import SidebarColumn from "../components/SidebarColumn";
 import GuidesSection, { ALPHA_CUT_FILE_NOTE } from "../components/GuidesSection";
 import { MM_PER_IN } from "../units";
@@ -457,6 +462,13 @@ export default function PdfPage() {
   // then print, or print what there is. Holds the output that was asked
   // for, so either answer goes on to make that one.
   const [askMissing, setAskMissing] = useState<PrintOutput | null>(null);
+  // The Save Page Images dialog, while it is up: what it needs to show,
+  // and the promise generatePageImages is waiting on for its answer.
+  const [savePages, setSavePages] = useState<{
+    formatLabel: string;
+    fetchNames: (fileName: string) => Promise<string[]>;
+    settle: (choice: SavePageImagesChoice | null) => void;
+  } | null>(null);
   const [fetchingOriginals, setFetchingOriginals] = useState(false);
   function generate(output: PrintOutput) {
     if (unprintableCount > 0) setAskMissing(output);
@@ -653,7 +665,7 @@ export default function PdfPage() {
   async function generatePageImages(output: Exclude<PrintOutput, "pdf">) {
     if (projectTag == null) return;
     const { format, archive } = imageOutput(output);
-    const body = {
+    const body: PageImagesJobRequest = {
       project_tag: projectTag,
       entries,
       project_name: projectName,
@@ -680,6 +692,36 @@ export default function PdfPage() {
       });
       return;
     }
+    // Into a folder: ask what to call the files and where they go first —
+    // and show what is already there under those names, which nothing
+    // else would (see SavePageImagesDialog). A plain browser has no
+    // folder to choose; its pages go through the browser's downloads.
+    let choice: SavePageImagesChoice | null = null;
+    if (isTauri()) {
+      choice = await new Promise<SavePageImagesChoice | null>((settle) =>
+        setSavePages({
+          formatLabel: format.toUpperCase(),
+          fetchNames: (fileName) =>
+            generationApi.pageImageNames({ ...body, file_name: fileName }).then(
+              (result) => result.files,
+              (err: unknown) => {
+                // No such route: a server built before this dialog. Its
+                // bare "Not Found" says nothing a user can act on.
+                if (err instanceof ApiError && err.status === 404) {
+                  throw new Error(
+                    "The generation server is older than this app and can't save pages into a folder yet. Update it (from source: make sidecar), then try again.",
+                  );
+                }
+                throw err;
+              },
+            ),
+          settle,
+        }),
+      );
+      setSavePages(null);
+      if (choice == null) return;
+      body.file_name = choice.fileName;
+    }
     let jobId: string | null = null;
     await runFolderDownload(
       `${format.toUpperCase()} Pages`,
@@ -696,6 +738,7 @@ export default function PdfPage() {
       () => {
         if (jobId != null) void generationApi.discardPageImagesJob(jobId).catch(() => {});
       },
+      choice?.folder,
     );
   }
 
@@ -1590,6 +1633,15 @@ export default function PdfPage() {
               {askMissing === "pdf" ? "this PDF" : "these pages"}. Download their originals first
               and then print, or print without them.
             </ConfirmDialog>
+          )}
+          {savePages && (
+            <SavePageImagesDialog
+              formatLabel={savePages.formatLabel}
+              defaultFileName={projectName || ""}
+              fetchNames={savePages.fetchNames}
+              onSave={(choice) => savePages.settle(choice)}
+              onCancel={() => savePages.settle(null)}
+            />
           )}
           {cutterSupported && (
             <div className="export-btn-stack">

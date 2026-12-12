@@ -708,6 +708,24 @@ class PdfPageImagesIn(PdfLayoutIn):
     # on the server to be fetched one at a time (GET .../pages/{index}),
     # for a client saving them into a folder.
     archive: bool = True
+    # What the page files are named after — `<file_name>-page-01.jpg` —
+    # when the user chose something other than the project's name in the
+    # desktop app's save dialog; empty means the project name. Kept as
+    # typed apart from what no file name can hold (see
+    # routers/pdf.py::_file_stem).
+    file_name: str = Field(default="", max_length=120)
+
+
+class PdfPageImageNamesOut(BaseModel):
+    # The name every output of this sheet shares, cleaned for a file
+    # system: the client saves `<stem>.pdf` and `<stem>.zip` under it, and
+    # the pages are `<stem>-page-NN`. One place decides it, so the PDF, the
+    # ZIP and the pages in a folder can't come out named differently.
+    stem: str
+    # The files a page-image job with this request would produce, in page
+    # order — for a client to show, and to check against a folder, before
+    # anything is rendered.
+    files: list[str]
 
 
 class PdfPageImagesJobOut(BaseModel):

@@ -242,8 +242,9 @@ function joinPath(folder: string, filename: string): string {
  * the same reason the save location is.
  *
  * A file already in the folder under the same name is replaced without
- * asking — a folder dialog has no overwrite prompt, and re-exporting a
- * deck into the folder it was exported to before is the ordinary case.
+ * asking here — a folder dialog has no overwrite prompt. A caller that
+ * minds asks first and passes the `folder` it settled on, which skips the
+ * dialog (the Print tab's SavePageImagesDialog does both).
  * `label` names the export in the modal until the folder is known.
  *
  * `finished` runs once the files are saved or the attempt is abandoned
@@ -255,6 +256,7 @@ export async function runFolderDownload(
   label: string,
   prepare: () => Promise<FolderDownloadFile[]>,
   finished?: () => void,
+  chosenFolder?: string,
 ): Promise<void> {
   if (downloadStatus) {
     throw new Error(
@@ -270,7 +272,7 @@ export async function runFolderDownload(
 
     let folder: string | null = null;
     if (isTauri()) {
-      folder = await invokePickFolder();
+      folder = chosenFolder ?? (await invokePickFolder());
       if (folder == null) return; // dismissed the folder dialog — not an error
       setDownloadFilename(basename(folder.replace(/[\\/]+$/, "")) || folder);
     }

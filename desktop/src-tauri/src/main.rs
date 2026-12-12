@@ -475,6 +475,32 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
+/// Which of `names` already exist in `folder` — so the frontend can say
+/// what a multi-file save is about to replace before it writes anything.
+/// download_to_path truncates whatever is at its path, and unlike a Save
+/// dialog a folder picker never asks about that for us.
+///
+/// Bare file names only: one with a path separator (or `..`) is refused
+/// rather than looked up, so this can't be turned into a probe for files
+/// outside the folder the user picked.
+#[tauri::command]
+async fn existing_files(folder: String, names: Vec<String>) -> Result<Vec<String>, String> {
+    let dir = std::path::PathBuf::from(&folder);
+    if !dir.is_absolute() {
+        return Err("Folder must be an absolute path".into());
+    }
+    let mut found = Vec::new();
+    for name in names {
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+            return Err(format!("Not a file name: {name}"));
+        }
+        if dir.join(&name).exists() {
+            found.push(name);
+        }
+    }
+    Ok(found)
+}
+
 /// Opens a local generation directory in the OS file manager. Absolute
 /// paths only — the webview can't use this to launch arbitrary
 /// `http:`/`file:` targets. Remote directories go through
@@ -932,6 +958,7 @@ fn main() {
             debug_log::debug_log_frontend,
             pick_save_path,
             pick_folder,
+            existing_files,
             open_directory,
             open_remote_terminal,
             download_to_path,

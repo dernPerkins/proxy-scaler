@@ -684,6 +684,13 @@ export type PageImageFormat = "jpg" | "png";
 export interface PageImagesJobRequest extends PdfLayoutRequest {
   image_format: PageImageFormat;
   archive: boolean;
+  /** What the page files are named after, when not the project's name. */
+  file_name?: string;
+}
+
+/** Mirrors PdfPageImageNamesOut. */
+export interface PageImageNames {
+  files: string[];
 }
 
 /** Mirrors PdfPageImagesJobOut. Polled and cancelled like a PDF job. */

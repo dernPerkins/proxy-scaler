@@ -32,6 +32,7 @@ from proxy_scaler.api.schemas import (
     GuideLineIn,
     PageImageFormatIn,
     PdfPageImagesIn,
+    PdfPageImageNamesOut,
     PdfPageImagesJobOut,
     RectOut,
     PdfJobOut,
@@ -102,6 +103,21 @@ router = APIRouter(prefix="/api/pdf", tags=["pdf"])
 def _slugify(name: str) -> str:
     slug = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_")
     return slug or "proxy-scaler"
+
+
+# What a file name can't hold on one of the systems this runs on: the path
+# separators, Windows' reserved punctuation, and control characters.
+_UNSAFE_IN_FILE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+
+
+def _file_stem(name: str) -> str:
+    """`name` as the stem of a file the user will see in a folder: what
+    they typed, spaces and all, minus only what a file system refuses.
+    Unlike _slugify, which is for a Content-Disposition header and flattens
+    everything outside [A-Za-z0-9._-]. Windows also refuses a name ending
+    in a dot or a space."""
+    stem = _UNSAFE_IN_FILE_NAME.sub("_", name).strip().rstrip(". ")
+    return stem or "proxy-scaler"
 
 
 def _default_pdf_basename(today: date | None = None) -> str:
@@ -1156,6 +1172,42 @@ def _run_page_images(
         pdf_jobs.fail(job_id, _render_failure(exc, export_dpi=body.export_dpi))
 
 
+def _page_image_stem(body: PdfPageImagesIn) -> str:
+    return _file_stem(body.file_name.strip() or body.project_name or _default_pdf_basename())
+
+
+def _page_image_filenames(prepared: PreparedRender, body: PdfPageImagesIn) -> list[str]:
+    sides = page_sides(
+        len(prepared.pages),
+        back_printing=body.back_printing,
+        page_order=PageOrder(body.page_order.value),
+    )
+    return page_image_names(
+        _page_image_stem(body),
+        sides,
+        back_printing=body.back_printing,
+        image_format=body.image_format,
+    )
+
+
+@router.post("/images/names", response_model=PdfPageImageNamesOut)
+def page_image_file_names(body: PdfPageImagesIn) -> PdfPageImageNamesOut:
+    """The file names a page-image job for this request would write, and
+    nothing else: no render, no job. The client asks before it starts one,
+    to show the names and to warn about any already in the chosen folder.
+    Asked here rather than rebuilt client-side so the two can't drift —
+    the names depend on the page count, the back pages and their order.
+
+    `stem` is the same name without the page part, which the client's save
+    dialog uses for the PDF and the ZIP: every output of a sheet is named
+    after the one thing the user typed."""
+    prepared = _prepare(body)
+    _guard_printable(prepared)
+    return PdfPageImageNamesOut(
+        stem=_page_image_stem(body), files=_page_image_filenames(prepared, body)
+    )
+
+
 @router.post("/images/jobs", response_model=PdfPageImagesJobOut, status_code=202)
 def start_page_images_job(body: PdfPageImagesIn) -> PdfPageImagesJobOut:
     """Start rendering the sheet as page images. Validation lands here, as
@@ -1172,17 +1224,14 @@ def start_page_images_job(body: PdfPageImagesIn) -> PdfPageImagesJobOut:
     # would otherwise be counted against this one.
     _guard_page_images(prepared, body)
     _sweep_stale_scratch()
-    stem = _slugify(body.project_name or _default_pdf_basename())
-    sides = page_sides(
-        len(prepared.pages),
-        back_printing=body.back_printing,
-        page_order=PageOrder(body.page_order.value),
-    )
-    names = page_image_names(
-        stem, sides, back_printing=body.back_printing, image_format=body.image_format
-    )
+    stem = _page_image_stem(body)
+    names = _page_image_filenames(prepared, body)
+    # The ZIP's own name travels in a Content-Disposition header, hence the
+    # slug; the names inside it are the stem as typed.
     job = pdf_jobs.create_job(
-        filename=f"{stem}.zip", total=len(names), files=() if body.archive else tuple(names)
+        filename=f"{_slugify(stem)}.zip",
+        total=len(names),
+        files=() if body.archive else tuple(names),
     )
     threading.Thread(
         target=_run_page_images,

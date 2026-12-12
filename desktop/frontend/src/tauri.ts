@@ -106,6 +106,16 @@ export async function invokePickFolder(): Promise<string | null> {
   return window.__TAURI__.core.invoke<string | null>("pick_folder");
 }
 
+/** Which of `names` already exist in `folder` (see main.rs::existing_files)
+ *  — asked before a multi-file save, which would otherwise replace them
+ *  without a word. */
+export async function invokeExistingFiles(folder: string, names: string[]): Promise<string[]> {
+  if (!window.__TAURI__) {
+    throw new Error("Not running inside Tauri");
+  }
+  return window.__TAURI__.core.invoke<string[]>("existing_files", { folder, names });
+}
+
 /** Opens a local generation directory in the OS file manager, creating it
  *  first if needed (see main.rs::open_directory). Local absolute paths
  *  only — anything else is rejected Rust-side; remote directories go

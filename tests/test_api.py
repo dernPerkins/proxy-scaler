@@ -3279,6 +3279,35 @@ def test_page_images_job_serves_pages_until_discarded(client: TestClient, tmp_pa
     assert client.delete(f"/api/pdf/images/jobs/{job_id}").status_code == 404
 
 
+def test_page_image_names_route_names_the_files_without_rendering(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """What the Save Page Images dialog asks before anything is rendered:
+    the same names the job would return, and no job."""
+    pdf_jobs._reset_for_tests()
+    _write_gallery_item(tmp_path, os.environ["PROXY_SCALER_DB_PATH"], "tag-a")
+
+    resp = client.post("/api/pdf/images/names", json=_page_images_body(archive=False))
+    assert resp.status_code == 200
+    assert resp.json() == {"stem": "Deck", "files": ["Deck-page-01.jpg"]}
+    assert pdf_jobs.active_count() == 0
+
+    # A chosen file name replaces the project's, kept as typed apart from
+    # what a file system refuses.
+    body = _page_images_body(archive=False, file_name="  Friday Night: v2. ", image_format="png")
+    assert client.post("/api/pdf/images/names", json=body).json() == {
+        "stem": "Friday Night_ v2",
+        "files": ["Friday Night_ v2-page-01.png"],
+    }
+    started = client.post("/api/pdf/images/jobs", json=body).json()
+    assert started["files"] == ["Friday Night_ v2-page-01.png"]
+    assert _await_pdf_job(client, started["job_id"])["status"] == "done"
+    assert client.delete(f"/api/pdf/images/jobs/{started['job_id']}").status_code == 204
+
+    # Validation is the job's.
+    assert client.post("/api/pdf/images/names", json=_page_images_body(entries=[])).status_code == 400
+
+
 def test_page_image_names_say_which_side_with_back_printing() -> None:
     from proxy_scaler.api.routers.pdf import page_image_names
     from proxy_scaler.api.schemas import PageImageFormatIn
