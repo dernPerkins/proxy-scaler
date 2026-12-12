@@ -1,14 +1,15 @@
 import { useDecklistPanels } from "../decklistPanels";
 import { useDeckViewMode } from "../deckViewMode";
 import { shortcutLabel } from "../shortcuts";
-import { BulkSelectPill } from "./bulk-select.prototype"; // PROTOTYPE
+import { BulkSelectPill } from "./BulkSelect";
 
 // The clickable side of Cmd/Ctrl+B and +I: two round pills in the tab
 // bar's right-hand cluster, left of the Tutorial ?, styled like it and the
 // Settings gear (an icon that slides open to its label on hover or focus).
 // Shown only on the Decklist tab, the one with panels to hide. A third,
 // left of them and in the Grid view only, hides the Grid's card status (a
-// small tile's dots, a large tile's foot); it has no shortcut.
+// small tile's dots, a large tile's foot); it has no shortcut. Left of
+// that, also Grid only, is Select Mode's switch (bulkSelect.ts).
 //
 // Each icon is a window with the panel drawn in: filled while the panel
 // shows, an empty outline while it's hidden, so the pill reads the state
@@ -20,7 +21,6 @@ export default function DecklistPanelButtons() {
   return (
     <span className="panel-buttons" data-tour="panel-buttons">
       {mode === "grid" && <BulkSelectPill />}
-      {/* ^ PROTOTYPE */}
       {mode === "grid" && (
         <PanelButton
           label={panels.cardStatusHidden ? "Show Card Status" : "Hide Card Status"}

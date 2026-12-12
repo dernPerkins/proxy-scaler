@@ -101,8 +101,9 @@ import BackToTopButton from "../components/BackToTopButton";
 import LibraryAddPanel from "../components/LibraryAddPanel";
 import AddCards from "../components/AddCards";
 import GridZoomDock from "../components/GridZoomDock";
-// PROTOTYPE — bulk selection (components/bulk-select.prototype.tsx).
-import { BulkChip, BulkHeadTakeover, BulkSelectChrome } from "../components/bulk-select.prototype";
+import { BulkActionsDock, type BulkAction } from "../components/BulkSelect";
+import { BulkCardBackModal } from "../components/CardBackPicker";
+import { useBulkSelectGestures, useBulkSelection } from "../bulkSelect";
 import { useGridCardSize } from "../gridZoom";
 import DeckCoverage from "../components/DeckCoverage";
 import { useTokensOnly } from "../tokensOnly";
@@ -175,6 +176,7 @@ export default function DecklistPage() {
     setDoubleFacedCards,
     setPlacementOrder,
     removeCardCopy,
+    removeCardCopies,
     setCardQuantity,
     setCardPrinting,
     setCardFaceArt,
@@ -1173,6 +1175,68 @@ export default function DecklistPage() {
     ],
   );
 
+  // The Grid's bulk selection (bulkSelect.ts) and the five actions over it.
+  // Card Back, Download and Upscale are a Project Card's, so they act on
+  // each selected card once; Add and Remove are a Copy's, so they count
+  // tiles: one more Copy per selected tile, and only the selected tiles
+  // removed.
+  const bulk = useBulkSelection();
+  const bulkCopies = useMemo(() => copies.filter((c) => bulk.selected.has(c.key)), [copies, bulk.selected]);
+  const bulkCards = useMemo(() => {
+    const seen = new Map<number, CardRow>();
+    for (const c of bulkCopies) if (!seen.has(c.card.id)) seen.set(c.card.id, c.card);
+    return [...seen.values()];
+  }, [bulkCopies]);
+  const [bulkBackCards, setBulkBackCards] = useState<CardRow[] | null>(null);
+  const [confirmBulkRemove, setConfirmBulkRemove] = useState(false);
+  const nCards = `${bulkCards.length} ${bulkCards.length === 1 ? "Card" : "Cards"}`;
+  const nCopies = `${bulkCopies.length} ${bulkCopies.length === 1 ? "Copy" : "Copies"}`;
+  const offline = serverUnavailable ? "Generation server is unreachable" : null;
+  const bulkActions: BulkAction[] = [
+    {
+      key: "back",
+      label: "Card Back…",
+      title: `Choose what the Reverse of ${nCards} prints`,
+      run: () => setBulkBackCards(bulkCards),
+    },
+    {
+      key: "download",
+      label: "Download Original",
+      title: offline ?? `The full-size images of ${nCards}, without upscaling`,
+      disabled: serverUnavailable || deckImages.download.isPending,
+      run: () => deckImages.download.mutate(bulkCards),
+    },
+    {
+      key: "upscale",
+      label: "Upscale",
+      title: offline ?? `The art of ${nCards} to the selected DPIs`,
+      disabled: serverUnavailable || deckImages.upscale.isPending,
+      run: () => deckImages.upscale.mutate({ cards: bulkCards, scope: "all" }),
+    },
+    {
+      key: "add",
+      label: "Add Another Copy",
+      title: `One more of each selected tile: ${nCopies} added`,
+      run: () => {
+        const more = new Map<number, number>();
+        for (const c of bulkCopies) more.set(c.card.id, (more.get(c.card.id) ?? 0) + 1);
+        for (const card of bulkCards) setCardQuantity(card.id, (card.quantity ?? 1) + more.get(card.id)!);
+      },
+    },
+    {
+      key: "remove",
+      label: "Remove From Deck",
+      title: `Just the selected tiles: ${nCopies} removed`,
+      danger: true,
+      run: () => setConfirmBulkRemove(true),
+    },
+  ];
+  const removeBulkCopies = () => {
+    removeCardCopies(bulkCopies.flatMap((c) => (c.placementId != null ? [c.placementId] : [])));
+    // A copy added a moment ago has no placement to name yet.
+    for (const c of bulkCopies) if (c.placementId == null) removeCopy(c);
+  };
+
   async function clearFaceArt(card: CardRow, face: number) {
     await clearCardFaceArt(card.id, face);
     invalidateStatus();
@@ -1598,9 +1662,6 @@ export default function DecklistPage() {
             dpis={settings.dpi_targets}
             library={libraryById}
           />
-          {/* PROTOTYPE */}
-          <BulkChip copies={copies} />
-          <BulkHeadTakeover copies={copies}>
           <div className="decklist-actions" data-tour="deck-actions">
             <SortSelect />
             {ownBackCount > 0 && (
@@ -1640,7 +1701,6 @@ export default function DecklistPage() {
               }
             />
           </div>
-          </BulkHeadTakeover>
         </div>
 
         {serverUnavailable && (
@@ -1662,6 +1722,7 @@ export default function DecklistPage() {
             tileWidth={cardSize.tileWidth}
             tileLayout={cardSize.layout}
             statusHidden={panels.cardStatusHidden}
+            bulkActions={bulkActions}
             copies={copies}
             cols={settings.cols}
             rows={settings.rows}
@@ -1701,8 +1762,10 @@ export default function DecklistPage() {
           />
         )}
         {viewMode === "grid" && <GridZoomDock size={cardSize} />}
-        {/* PROTOTYPE */}
-        {viewMode === "grid" && <BulkSelectChrome copies={copies} />}
+        {viewMode === "grid" && <BulkSelectGestures copies={copies} />}
+        {viewMode === "grid" && bulk.mode && !panels.bulkMenuHidden && (
+          <BulkActionsDock count={bulkCopies.length} actions={bulkActions} />
+        )}
         {viewMode === "row" &&
           sortedCards.map((card) => {
             const faces = facesForCard(card);
@@ -1735,6 +1798,23 @@ export default function DecklistPage() {
             );
           })}
       </main>
+      {bulkBackCards && <BulkCardBackModal cards={bulkBackCards} onClose={() => setBulkBackCards(null)} />}
+      {confirmBulkRemove && (
+        <ConfirmDialog
+          title={`Remove ${nCopies}?`}
+          confirmLabel={`Remove ${nCopies}`}
+          onConfirm={() => {
+            setConfirmBulkRemove(false);
+            removeBulkCopies();
+          }}
+          onCancel={() => setConfirmBulkRemove(false)}
+        >
+          <p>
+            {bulkCopies.length === 1 ? "The selected copy leaves" : "The selected copies leave"} the deck.
+            A card with other copies keeps those.
+          </p>
+        </ConfirmDialog>
+      )}
       {confirmResetBacks && (
         <ConfirmDialog
           title="Reset per-card backs?"
@@ -2383,4 +2463,11 @@ function CardRowView(props: {
       )}
     </div>
   );
+}
+
+/** The Grid's selecting gestures (bulkSelect.ts), mounted only while the
+ *  Grid shows: leaving it for the Row view ends Select Mode. */
+function BulkSelectGestures({ copies }: { copies: readonly DeckCopy[] }) {
+  useBulkSelectGestures(copies);
+  return null;
 }

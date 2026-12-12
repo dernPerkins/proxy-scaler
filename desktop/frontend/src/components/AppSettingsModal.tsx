@@ -14,6 +14,7 @@ import {
   setDebugMode,
 } from "../debugLog";
 import { projectApi, type SettingsBackupInfo } from "../api/project";
+import { useDecklistPanels } from "../decklistPanels";
 import { useImageCacheSetting } from "../imageOrigin";
 import { isTauri } from "../tauri";
 import { getUpdateCheckEnabled, setUpdateCheckEnabled } from "../update";
@@ -70,6 +71,27 @@ function ImageCacheToggle() {
       <p className="hint">
         When Off, sends card image requests straight to Scryfall, with no Proxy Scaler server
         in between. Images are still cached on your generation server.
+      </p>
+    </div>
+  );
+}
+
+// The Grid view's Bulk Actions Menu (components/BulkSelect.tsx): the dock
+// of icons at the bottom of the window while cards are being selected.
+// Kept with the Decklist's other show/hide flags (decklistPanels.ts), so
+// the dock follows the checkbox at once.
+function BulkMenuToggle() {
+  const panels = useDecklistPanels();
+  if (!isTauri()) return null;
+  return (
+    <div className="field">
+      <label className="check">
+        <input type="checkbox" checked={!panels.bulkMenuHidden} onChange={panels.toggleBulkMenu} />
+        Show Bulk Actions Menu
+      </label>
+      <p className="hint">
+        When Off, the Grid view shows no menu at the bottom of the window while selecting cards.
+        The same actions stay on a selected card's right-click menu.
       </p>
     </div>
   );
@@ -229,6 +251,7 @@ export default function AppSettingsModal({ onClose }: { onClose: () => void }) {
         <div className="modal-body app-settings-body">
           <UpdateCheckToggle />
           <ImageCacheToggle />
+          <BulkMenuToggle />
           <DebugModeToggle />
           <SettingsBackupRow />
         </div>

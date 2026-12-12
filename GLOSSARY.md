@@ -21,6 +21,15 @@ A user-supplied or MPC Fill image stored in the library and identified by conten
 The print order the user arranges by dragging Copies in the Grid view, stored as one placement per Copy (ADR 0009). It starts as the order the cards were added in. It is the Sort control's "Manual" option and has no direction.
 _Avoid:_ custom order, custom sort (the old name; "Custom" now only means Custom Image).
 
+**Selection**
+The Copies picked out in the Grid view for a bulk action (ADR 0014). A Selection holds Copies, not Project Cards, and a transform-side tile counts as its matched front. It is never saved.
+
+**Select Mode**
+The Grid view state in which a plain click on a tile adds it to or takes it out of the Selection, instead of opening the printing picker. Any selecting gesture turns it on; Escape leaves it and clears the Selection.
+
+**Bulk Actions Menu**
+The dock of icons at the bottom of the Grid view while Select Mode is on, holding the five actions that run over the Selection. App Settings can hide it; the same actions stay on a selected tile's right-click menu.
+
 **Main Type**
 The one card type the Type sort files a card under, read from the front Face's type line: the first of Token, Land, Creature, Planeswalker, Battle, Artifact, Enchantment, Instant, Sorcery that the line has. An Artifact Creature's Main Type is Creature; a Token Creature's is Token, and so is an Emblem's.
 

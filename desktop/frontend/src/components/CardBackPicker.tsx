@@ -301,19 +301,48 @@ function LibraryTileArt({ back }: { back: BackImage }) {
   return thumb.data ? <img src={thumb.data} alt={back.label} /> : null;
 }
 
+/** The Grid's bulk Card Back… (bulkSelect.ts): the same picker, with one
+ *  pick applied to every one of `cards`. */
+export function BulkCardBackModal({ cards, onClose }: { cards: CardRow[]; onClose: () => void }) {
+  const { settings } = useProject();
+  const libraryQuery = useBackLibrary();
+  if (cards.length === 0) return null;
+  return (
+    <CardBackModal
+      card={cards[0]}
+      targets={cards}
+      transformOnBack={false}
+      library={libraryQuery.data ?? []}
+      universal={
+        settings.back_image_id != null
+          ? libraryQuery.data?.find((b) => b.id === settings.back_image_id)
+          : undefined
+      }
+      onClose={onClose}
+    />
+  );
+}
+
 function CardBackModal({
   card,
+  targets,
   transformOnBack,
   library,
   universal,
   onClose,
 }: {
   card: CardRow;
+  /** Several cards to give the one pick to; `card` is the first of them.
+   *  A tile reads as chosen only when every one of them has it. */
+  targets?: CardRow[];
   transformOnBack: boolean;
   library: BackImage[];
   universal: BackImage | undefined;
   onClose: () => void;
 }) {
+  const all = targets ?? [card];
+  const bulk = targets != null;
+  const every = (test: (c: CardRow) => boolean) => all.every(test);
   const { cards, setCardBack, setCardBackCard, projectTag } = useProject();
   const queryClient = useQueryClient();
   const backCardsSupported = serverSupportsBackCards(useServerVersion());
@@ -341,7 +370,9 @@ function CardBackModal({
   }, [onClose]);
 
   const pickMutation = useMutation({
-    mutationFn: (args: { mode: BackMode; id: number | null }) => setCardBack(card.id, args.mode, args.id),
+    mutationFn: async (args: { mode: BackMode; id: number | null }) => {
+      for (const c of all) await setCardBack(c.id, args.mode, args.id);
+    },
     onSuccess: () => setError(null),
     onError: (err: Error) => setError(err.message),
   });
@@ -368,7 +399,7 @@ function CardBackModal({
         label: file.name,
       });
       await queryClient.invalidateQueries({ queryKey: ["back-images"] });
-      await setCardBack(card.id, "image", added.id);
+      for (const c of all) await setCardBack(c.id, "image", added.id);
       return added;
     },
     onSuccess: () => setError(null),
@@ -378,12 +409,16 @@ function CardBackModal({
   // A Back Card pick closes at once; its image downloads in the
   // background, with the card's own, like a printing pick.
   const backCardMutation = useMutation({
-    mutationFn: (back: ScryfallFaceSource) => setCardBackCard(card.id, back),
+    mutationFn: async (back: ScryfallFaceSource) => {
+      for (const c of all) await setCardBackCard(c.id, back);
+    },
     onSuccess: (_void, back) => {
       setError(null);
-      downloadPickedPrinting({ ...card, back_mode: "card", back_card: back }, projectTag, () =>
-        queryClient.invalidateQueries({ queryKey: ["generation-status", projectTag] }),
-      );
+      for (const c of all) {
+        downloadPickedPrinting({ ...c, back_mode: "card", back_card: back }, projectTag, () =>
+          queryClient.invalidateQueries({ queryKey: ["generation-status", projectTag] }),
+        );
+      }
       onClose();
     },
     onError: (err: Error) => {
@@ -406,14 +441,20 @@ function CardBackModal({
       <div
         className="modal card-back-modal"
         role="dialog"
-        aria-label={`Back for ${card.name}`}
+        aria-label={bulk ? `Back For ${all.length} Cards` : `Back for ${card.name}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-head card-back-head">
           <div style={{ minWidth: 0 }}>
-            <div className="modal-title">Back for {card.printed_name ?? card.name}</div>
+            <div className="modal-title">
+              {bulk
+                ? `Back For ${all.length} ${all.length === 1 ? "Card" : "Cards"}`
+                : `Back for ${card.printed_name ?? card.name}`}
+            </div>
             <div className="hint card-back-subtitle">
-              Applies to {quantity === 1 ? "the one copy" : `all ${quantity} copies`} of this card.
+              {bulk
+                ? "Applies to every copy of each selected card."
+                : `Applies to ${quantity === 1 ? "the one copy" : `all ${quantity} copies`} of this card.`}{" "}
               Other cards keep the universal back{universal ? ` (${universal.label})` : ""}.
             </div>
           </div>
@@ -447,7 +488,7 @@ function CardBackModal({
           style={searching ? { display: "none" } : undefined}
         >
           <CardBackTile
-            selected={card.back_mode === "inherit"}
+            selected={every((c) => c.back_mode === "inherit")}
             onSelect={() => pickMutation.mutate({ mode: "inherit", id: null })}
             onPickAndClose={() => pickAndClose("inherit", null)}
             art={
@@ -463,7 +504,7 @@ function CardBackModal({
             tour="card-back-universal"
           />
           <CardBackTile
-            selected={card.back_mode === "blank"}
+            selected={every((c) => c.back_mode === "blank")}
             onSelect={() => pickMutation.mutate({ mode: "blank", id: null })}
             onPickAndClose={() => pickAndClose("blank", null)}
             art={
@@ -475,26 +516,26 @@ function CardBackModal({
             sub="Nothing printed on the back"
           />
           <CardBackTile
-            selected={card.back_mode === "card"}
+            selected={every((c) => c.back_mode === "card")}
             onSelect={() => backCardsSupported && setSearching(true)}
             onPickAndClose={() => backCardsSupported && setSearching(true)}
             art={
               <>
-                {backCardThumb && <img src={backCardThumb} alt="" />}
+                {!bulk && backCardThumb && <img src={backCardThumb} alt="" />}
                 <span className="card-back-tile-glyph">
                   <SearchIcon />
                 </span>
               </>
             }
             label={
-              card.back_card && card.back_mode === "card"
+              !bulk && card.back_card && card.back_mode === "card"
                 ? (card.back_card.printed_name ?? card.back_card.name)
                 : "Choose a Card…"
             }
             sub={
               !backCardsSupported
                 ? `Needs generation server v${BACK_CARD_MIN_SERVER_VERSION} or later`
-                : card.back_card && card.back_mode === "card"
+                : !bulk && card.back_card && card.back_mode === "card"
                   ? `${backCardDetail(card.back_card)} · Choose Another…`
                   : "Any card or token on the back"
             }
@@ -502,7 +543,7 @@ function CardBackModal({
           {library.map((back) => (
             <CardBackTile
               key={back.id}
-              selected={card.back_mode === "image" && card.back_image_id === back.id}
+              selected={every((c) => c.back_mode === "image" && c.back_image_id === back.id)}
               onSelect={() => pickMutation.mutate({ mode: "image", id: back.id })}
               onPickAndClose={() => pickAndClose("image", back.id)}
               onView={() => void view(back)}

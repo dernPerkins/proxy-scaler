@@ -383,6 +383,65 @@ pub(crate) fn remove_copy(conn: &Connection, placement_id: i64) -> Result<Vec<Ca
     reconcile(conn, project_id, &[])
 }
 
+/// Remove several printed copies at once (the Grid's bulk Remove From Deck):
+/// each one pointed at, and a card with them when they were all it had.
+/// One transaction, so the deck never shows half of it. A copy that is
+/// already gone, or belongs to another project, is passed over: the rest
+/// of the selection still goes. Returns the project's placements afterwards.
+pub(crate) fn remove_copies(
+    conn: &Connection,
+    project_id: i64,
+    placement_ids: &[i64],
+) -> Result<Vec<CardPlacement>, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    // How many copies each card loses, in the order first met.
+    let mut lost: Vec<(i64, i64)> = Vec::new();
+    for placement_id in placement_ids {
+        let card_id: Option<i64> = tx
+            .query_row(
+                "SELECT card_id FROM card_placements WHERE id = ?1 AND project_id = ?2",
+                params![placement_id, project_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        // Not there: gone already, or named twice in the list.
+        let Some(card_id) = card_id else { continue };
+        tx.execute("DELETE FROM card_placements WHERE id = ?1", params![placement_id])
+            .map_err(|e| e.to_string())?;
+        match lost.iter_mut().find(|(id, _)| *id == card_id) {
+            Some((_, n)) => *n += 1,
+            None => lost.push((card_id, 1)),
+        }
+    }
+    for (card_id, n) in lost {
+        let quantity: Option<i64> = tx
+            .query_row(
+                "SELECT COALESCE(quantity, 1) FROM project_cards WHERE id = ?1",
+                params![card_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match quantity {
+            Some(q) if q > n => {
+                tx.execute(
+                    "UPDATE project_cards SET quantity = ?1 WHERE id = ?2",
+                    params![q - n, card_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            _ => {
+                tx.execute("DELETE FROM project_cards WHERE id = ?1", params![card_id])
+                    .map_err(|e| e.to_string())?;
+                delete_for_card(&tx, card_id)?;
+            }
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    reconcile(conn, project_id, &[])
+}
+
 pub(crate) fn delete_for_card(conn: &Connection, card_id: i64) -> Result<(), String> {
     conn.execute("DELETE FROM card_placements WHERE card_id = ?1", params![card_id])
         .map_err(|e| e.to_string())?;
@@ -415,6 +474,16 @@ pub fn set_placement_order(app: AppHandle, project_id: i64, placement_ids: Vec<i
 pub fn remove_card_copy(app: AppHandle, placement_id: i64) -> Result<Vec<CardPlacement>, String> {
     let conn = open_db(&app)?;
     remove_copy(&conn, placement_id)
+}
+
+#[tauri::command]
+pub fn remove_card_copies(
+    app: AppHandle,
+    project_id: i64,
+    placement_ids: Vec<i64>,
+) -> Result<Vec<CardPlacement>, String> {
+    let conn = open_db(&app)?;
+    remove_copies(&conn, project_id, &placement_ids)
 }
 
 #[cfg(test)]
@@ -561,6 +630,40 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM project_cards WHERE id = ?1", params![a], |r| r.get(0))
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn remove_copies_takes_each_one_pointed_at() {
+        let conn = conn();
+        let a = add_card(&conn, "A", 3);
+        let b = add_card(&conn, "B", 1);
+        let c = add_card(&conn, "C", 2);
+        let ps = reconcile(&conn, P, &[]).unwrap();
+        // A1 A2 A3 B C1 C2 — remove A1, A3, B and C2; a stale id and a
+        // repeat are passed over.
+        let after =
+            remove_copies(&conn, P, &[ps[0].id, ps[2].id, ps[3].id, ps[5].id, 9999, ps[0].id]).unwrap();
+        assert_eq!(after.iter().map(|p| p.id).collect::<Vec<_>>(), vec![ps[1].id, ps[4].id]);
+        assert_eq!(cards_in_order(&after), vec![a, c]);
+        assert_dense(&after);
+        let qty = |id: i64| -> Option<i64> {
+            conn.query_row("SELECT quantity FROM project_cards WHERE id = ?1", params![id], |r| r.get(0))
+                .optional()
+                .unwrap()
+        };
+        assert_eq!(qty(a), Some(1));
+        assert_eq!(qty(b), None);
+        assert_eq!(qty(c), Some(1));
+    }
+
+    #[test]
+    fn remove_copies_leaves_another_project_alone() {
+        let conn = conn();
+        add_card(&conn, "A", 2);
+        let ps = reconcile(&conn, P, &[]).unwrap();
+        let after = remove_copies(&conn, P + 1, &[ps[0].id]).unwrap();
+        assert!(after.is_empty());
+        assert_eq!(reconcile(&conn, P, &[]).unwrap(), ps);
     }
 
     fn rows(ps: &[CardPlacement]) -> Vec<(i64, i64)> {

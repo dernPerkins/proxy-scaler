@@ -1137,6 +1137,7 @@ fn main() {
             card_placements::get_card_placements,
             card_placements::set_placement_order,
             card_placements::remove_card_copy,
+            card_placements::remove_card_copies,
             face_art::set_card_face_art_pending,
             face_art::set_card_face_printing,
             face_art::clear_card_face_art,

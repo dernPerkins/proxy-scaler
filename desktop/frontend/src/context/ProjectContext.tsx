@@ -239,6 +239,9 @@ interface ProjectContextValue {
   /** Remove one printed copy — that one, wherever it sits — and the card
    *  with it when it was the last. */
   removeCardCopy: (placementId: number) => void;
+  /** The same for several copies at once (the Grid's bulk Remove From
+   *  Deck). */
+  removeCardCopies: (placementIds: number[]) => void;
   /** Sets a card's copy count. Values below 1 are clamped to 1 — removal
    *  is removeCard's job. */
   setCardQuantity: (cardId: number, quantity: number) => void;
@@ -1437,6 +1440,30 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
               if (c.id !== copy.card_id) return [c];
               const q = c.quantity ?? 1;
               return q > 1 ? [{ ...c, quantity: q - 1 }] : [];
+            }),
+          );
+        })
+        .catch((err: Error) => setError(err.message));
+    },
+    removeCardCopies: (placementIds: number[]) => {
+      const id = projectIdRef.current;
+      if (id == null || placementIds.length === 0) return;
+      // How many copies each card loses, from the placements as they are
+      // now; Rust counts the same way from its own.
+      const gone = new Set(placementIds);
+      const lost = new Map<number, number>();
+      for (const p of placements) if (gone.has(p.id)) lost.set(p.card_id, (lost.get(p.card_id) ?? 0) + 1);
+      projectApi
+        .removeCardCopies(id, placementIds)
+        .then((next) => {
+          placementsFetch.current++;
+          setPlacements(next);
+          setCards((prev) =>
+            prev.flatMap((c) => {
+              const n = lost.get(c.id);
+              if (!n) return [c];
+              const q = c.quantity ?? 1;
+              return q > n ? [{ ...c, quantity: q - n }] : [];
             }),
           );
         })

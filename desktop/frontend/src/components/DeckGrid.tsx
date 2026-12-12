@@ -58,7 +58,9 @@
 //     and it and its front both flip to the card back they print with;
 //   · right-click (or Control-click) anywhere on it for the menu: change
 //     printing, MPC Fill art, card back, show images, download, upscale, add
-//     another copy, remove this copy, remove all copies.
+//     another copy, remove this copy, remove all copies;
+//   · ⌘/Ctrl+Click selects it (bulkSelect.ts). In Select Mode a plain
+//     click does, and a selected tile's menu is the bulk actions instead.
 //
 // Tile art comes from the same places the rest of the app reads it:
 //
@@ -89,7 +91,7 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
-  type MouseEvent as ReactMouseEvent, // PROTOTYPE
+  type MouseEvent as ReactMouseEvent,
   type SyntheticEvent,
 } from "react";
 import {
@@ -139,16 +141,8 @@ import { pickerRequestFor, type PickerOpenRequest } from "./PrintingPicker";
 import SetIcon from "./SetIcon";
 import type { TileLayout } from "../gridZoom";
 import { useQueuedThumb, useThumbnailQueue, type ThumbnailQueue } from "./imageGrid";
-// PROTOTYPE — bulk selection (bulk-select.prototype.tsx).
-import {
-  BulkPageHead,
-  BulkTileMark,
-  bulkActions,
-  bulkCountLabel,
-  bulkIsSelected,
-  bulkTileClick,
-  useBulk,
-} from "./bulk-select.prototype";
+import { bulkIsSelected, bulkOwnsPress, bulkTileClick, useBulkSelection } from "../bulkSelect";
+import { BulkPageHead, BulkTileMark, bulkCountLabel, type BulkAction } from "./BulkSelect";
 
 export interface DeckGridProps {
   /** Every printed copy in print order (deckEntries.deckCopies): the
@@ -195,6 +189,9 @@ export interface DeckGridProps {
   /** The tab bar's Hide Card Status: no dots under a small tile, no foot
    *  under a large one. */
   statusHidden: boolean;
+  /** The bulk actions over the current selection (bulkSelect.ts): what a
+   *  selected tile's right-click menu offers. */
+  bulkActions: BulkAction[];
 }
 
 export default function DeckGrid(props: DeckGridProps) {
@@ -229,7 +226,7 @@ export default function DeckGrid(props: DeckGridProps) {
   // and its own transform tile, if it has one, a green one; a transform
   // tile outlines just its front, in green.
   const [hover, setHover] = useState<{ card: number; key: string; face: 0 | 1 } | null>(null);
-  const bulk = useBulk(); // PROTOTYPE
+  const bulk = useBulkSelection();
 
   // One coverage per card, shared by all its copies.
   const cards = useMemo(() => {
@@ -353,7 +350,6 @@ export default function DeckGrid(props: DeckGridProps) {
           <div className={"deck-pages" + (dragging ? " is-dragging" : "")} data-tour="deck-grid">
             {pages.map((page, pi) => (
               <section key={pi} className="deck-page">
-                {/* PROTOTYPE: was <header className="deck-page-head mono">. */}
                 <BulkPageHead page={page} copies={props.copies}>
                   Page {pi + 1} · {page.length} of {perPage} Slots
                 </BulkPageHead>
@@ -379,9 +375,8 @@ export default function DeckGrid(props: DeckGridProps) {
                       partner={hover != null && partnerOf.get(hover.key) === copy.key}
                       split={splitCards.has(copy.card.id)}
                       lifted={dragging?.key === copy.key}
-                      // PROTOTYPE
                       selected={bulkIsSelected(copy, props.copies, bulk.selected)}
-                      onBulkClick={(e) => bulkTileClick(e, copy, props.copies, bulk.variant)}
+                      onBulkClick={(e) => bulkTileClick(e, copy, props.copies)}
                       c={coverage.get(copy.card.id)!}
                       a={makeActions(props, copy)}
                       p={props}
@@ -434,18 +429,18 @@ export default function DeckGrid(props: DeckGridProps) {
           x={menu.x}
           y={menu.y}
           items={
-            // PROTOTYPE: a selected tile's menu is the bulk one.
+            // A selected tile's menu acts on the whole selection.
             bulkIsSelected(menu.copy, props.copies, bulk.selected)
               ? [
                   {
-                    label: bulkCountLabel(props.copies, bulk.selected),
+                    label: bulkCountLabel(bulk.selected.size),
                     head: true,
                     action: { run: () => {}, label: "", disabled: true },
                   },
                   SEP,
-                  ...bulkActions(props.copies, bulk.selected).map((b) => ({
+                  ...props.bulkActions.map((b) => ({
                     label: b.label,
-                    action: { run: b.run, label: b.label, title: b.title, danger: b.danger },
+                    action: { run: b.run, label: b.label, title: b.title, danger: b.danger, disabled: b.disabled },
                   })),
                 ]
               : menuFor(
@@ -498,8 +493,8 @@ function SortableCell(props: {
   /** This copy is the one being dragged: its slot stays, faded, as the
    *  drop target the others shift around. */
   lifted: boolean;
-  /** PROTOTYPE: in the bulk selection, and the click that puts it there
-   *  (true when the selection took the click). */
+  /** In the bulk selection (a transform tile: its front is), and the
+   *  click that puts it there — true when the selection took the click. */
   selected: boolean;
   onBulkClick: (e: ReactMouseEvent) => boolean;
   c: CardCoverage;
@@ -538,7 +533,9 @@ function SortableCell(props: {
         Object.entries(listeners).map(([name, handler]) => [
           name,
           (e: SyntheticEvent<HTMLElement>) => {
-            if (inCell(e)) handler(e);
+            // A ⌘/Ctrl or Shift press starts the selection's drag rectangle,
+            // not a reorder (bulkSelect.ts).
+            if (inCell(e) && !bulkOwnsPress(e)) handler(e);
           },
         ]),
       ),
@@ -645,7 +642,7 @@ function SortableCell(props: {
         (sibling ? " is-sibling" : "") +
         (partner ? " is-partner" : "") +
         (lifted ? " is-lifted" : "") +
-        (props.selected ? " is-selected" : "") // PROTOTYPE
+        (props.selected ? " is-selected" : "")
       }
       data-copy-key={copy.key}
       {...attributes}
@@ -687,7 +684,7 @@ function SortableCell(props: {
         className={`deck-tile-wrap${custom || p.serverUnavailable ? "" : " is-pickable"}`}
         onClick={(e) => {
           if ((e.target as HTMLElement).closest("button")) return;
-          if (props.onBulkClick(e)) return; // PROTOTYPE
+          if (props.onBulkClick(e)) return;
           if (custom || p.serverUnavailable) return;
           a.openPrintingWith(
             isTransform && backCardOnItsOwn
@@ -699,7 +696,6 @@ function SortableCell(props: {
         }}
       >
         <BulkTileMark copy={copy} copies={p.copies} />
-        {/* ^ PROTOTYPE */}
         <span className={`deck-flip${flipped ? " is-flipped" : ""}`}>
           <span className="deck-flip-inner">
             <span className={`deck-flip-side is-front${flipped ? "" : " is-shown"}`}>{frontTile}</span>
@@ -1351,7 +1347,8 @@ interface MenuAction {
 
 interface MenuItem {
   sep?: true;
-  head?: true; // PROTOTYPE: the bulk menu's count row
+  /** The bulk menu's count row: a heading, not something to pick. */
+  head?: true;
   label?: string;
   action?: MenuAction;
 }
@@ -1465,6 +1462,7 @@ function TileMenu({
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const firstRef = useRef<HTMLButtonElement>(null);
+  const firstPickable = items.findIndex((item) => !item.sep && !item.action?.disabled);
 
   useEffect(() => {
     firstRef.current?.focus();
@@ -1505,10 +1503,10 @@ function TileMenu({
               key={i}
               type="button"
               role="menuitem"
-              className={`deck-menu-item${item.action?.danger ? " is-danger" : ""}${item.head ? " bulk-menu-head" : ""}`}
+              className={`deck-menu-item${item.action?.danger ? " is-danger" : ""}${item.head ? " is-head" : ""}`}
               disabled={item.action?.disabled}
               title={item.action?.title}
-              ref={i === 0 ? firstRef : undefined}
+              ref={i === firstPickable ? firstRef : undefined}
               onClick={() => {
                 item.action?.run();
                 onClose();

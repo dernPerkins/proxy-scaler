@@ -3,7 +3,8 @@
 // the Row/Grid view (deckViewMode.ts) — how the tab is laid out is the
 // user's habit, nothing about what prints. The Grid view's card status (a
 // small tile's dots, a large tile's foot) hides the same way, from the tab
-// bar only, and is kept with them.
+// bar only, and is kept with them. So is the Grid's Bulk Actions Menu
+// (components/BulkSelect.tsx), which App Settings shows or hides.
 //
 // An absent store reads as both shown, which is also what a plain browser
 // dev tab (no Tauri, no store) gets.
@@ -12,12 +13,18 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { projectApi, type DecklistPanel, type DecklistPanels } from "./api/project";
 import { isTauri } from "./tauri";
 
-const SHOWN: DecklistPanels = { sidebar_hidden: false, add_cards_hidden: false, card_status_hidden: false };
+const SHOWN: DecklistPanels = {
+  sidebar_hidden: false,
+  add_cards_hidden: false,
+  card_status_hidden: false,
+  bulk_menu_hidden: false,
+};
 
 const FIELD: Record<DecklistPanel, keyof DecklistPanels> = {
   sidebar: "sidebar_hidden",
   add_cards: "add_cards_hidden",
   card_status: "card_status_hidden",
+  bulk_menu: "bulk_menu_hidden",
 };
 
 const decklistPanelsQuery = {
@@ -31,6 +38,7 @@ export function useDecklistPanels(): {
   sidebarHidden: boolean;
   addCardsHidden: boolean;
   cardStatusHidden: boolean;
+  bulkMenuHidden: boolean;
   /** False until the saved state has loaded and been drawn, so a hidden
    *  state loading in at launch lands in place rather than sliding; every
    *  change after that (a shortcut, the tab bar's buttons, a tour) slides.
@@ -41,6 +49,7 @@ export function useDecklistPanels(): {
   toggleSidebar: () => void;
   toggleAddCards: () => void;
   toggleCardStatus: () => void;
+  toggleBulkMenu: () => void;
 } {
   const queryClient = useQueryClient();
   const saved = useQuery(decklistPanelsQuery);
@@ -82,9 +91,11 @@ export function useDecklistPanels(): {
     addCardsHidden: panels.add_cards_hidden,
     // A store written before this flag existed has no field for it.
     cardStatusHidden: panels.card_status_hidden ?? false,
+    bulkMenuHidden: panels.bulk_menu_hidden ?? false,
     animate,
     toggleSidebar: () => toggle("sidebar"),
     toggleAddCards: () => toggle("add_cards"),
     toggleCardStatus: () => toggle("card_status"),
+    toggleBulkMenu: () => toggle("bulk_menu"),
   };
 }

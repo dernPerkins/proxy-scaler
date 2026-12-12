@@ -166,12 +166,14 @@ export type ImportArtSource = "scryfall" | "mpc";
  *  to a row (see components/DeckGrid.tsx). */
 export type DeckViewMode = "row" | "grid";
 
-export type DecklistPanel = "sidebar" | "add_cards" | "card_status";
+export type DecklistPanel = "sidebar" | "add_cards" | "card_status" | "bulk_menu";
 export interface DecklistPanels {
   sidebar_hidden: boolean;
   add_cards_hidden: boolean;
   /** The Grid view's card status: a small tile's dots, a large one's foot. */
   card_status_hidden: boolean;
+  /** The Grid view's Bulk Actions Menu (App Settings). */
+  bulk_menu_hidden: boolean;
 }
 
 /** One display, as display_size.rs reports it. */
@@ -430,6 +432,10 @@ export const projectApi = {
   // placements afterwards.
   removeCardCopy: (placementId: number) =>
     invokeCommand<CardPlacement[]>("remove_card_copy", { placementId }),
+  // The same for several copies in one transaction (the Grid's bulk
+  // Remove From Deck). Ids no longer in the project are passed over.
+  removeCardCopies: (projectId: number, placementIds: number[]) =>
+    invokeCommand<CardPlacement[]>("remove_card_copies", { projectId, placementIds }),
   // Clamped to a minimum of 1 on the Rust side; removal stays removeCard's job.
   setCardQuantity: (cardId: number, quantity: number) =>
     invokeCommand<void>("set_card_quantity", { cardId, quantity }),
