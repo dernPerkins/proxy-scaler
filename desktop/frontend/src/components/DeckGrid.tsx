@@ -292,9 +292,12 @@ export default function DeckGrid(props: DeckGridProps) {
   // Dragging a selected tile moves the whole Selection (bulkSelect.ts) as
   // one block. dnd-kit's sortable shifts tiles around ONE lifted slot, so a
   // group drag keeps its own order while it lasts: the copies with the
-  // block spliced in where the grabbed tile is being held. The Grid draws
-  // from it, so the block's slots — every one faded, like a single lifted
-  // tile — open where it will land, and the pages re-slice around them.
+  // block spliced in at the slot under the pointer. That slot takes the
+  // block's first card and the rest fill the slots after it, whichever of
+  // them was grabbed — the same rule as one card, which lands where it is
+  // held. The Grid draws from it, so the block's slots — every one faded,
+  // like a single lifted tile — open where it will land, and the pages
+  // re-slice around them.
   const [group, setGroup] = useState<{
     /** The tiles that move, in the order they keep. */
     members: DeckCopy[];
@@ -304,6 +307,67 @@ export default function DeckGrid(props: DeckGridProps) {
     cards: DragCard[];
   } | null>(null);
   const groupKeys = useMemo(() => new Set(group?.members.map((c) => c.key)), [group?.members]);
+  const groupRef = useRef(group);
+  groupRef.current = group;
+  // Which slot the pointer is over is worked out here, not taken from
+  // dnd-kit's `over`. dnd-kit answers from the tile rects it measured, and
+  // a group drag moves a dozen tiles to new slots on every step: an answer
+  // from rects a step old names a tile that has since moved, the block
+  // jumps to where that tile now is, and the next answer sends it back.
+  // The slots themselves never move during a drag — slot n is always in
+  // the same place, whoever holds it — so they are measured once at
+  // pick-up (in document coordinates) and the pointer is tested against
+  // those.
+  const slots = useRef<{ x: number; y: number; w: number; h: number }[]>([]);
+  const pointer = useRef<{ x: number; y: number } | null>(null);
+  const groupActive = group != null;
+  useEffect(() => {
+    if (!groupActive) return;
+    let raf = 0;
+    const place = () => {
+      raf = 0;
+      const g = groupRef.current;
+      const p = pointer.current;
+      if (!g || !p) return;
+      const x = p.x + window.scrollX;
+      const y = p.y + window.scrollY;
+      // The slot the pointer is in, or the nearest one from a gap.
+      let at = -1;
+      let nearest = Infinity;
+      slots.current.forEach((slot, i) => {
+        const dx = Math.max(slot.x - x, 0, x - (slot.x + slot.w));
+        const dy = Math.max(slot.y - y, 0, y - (slot.y + slot.h));
+        const d = dx * dx + dy * dy;
+        if (d < nearest) {
+          nearest = d;
+          at = i;
+        }
+      });
+      if (at < 0) return;
+      const next = withBlockAt(g.preview, g.members, at);
+      if (next.every((c, i) => c.key === g.preview[i].key)) return;
+      snapshotTiles();
+      setGroup({ ...g, preview: next });
+    };
+    // At most one re-splice a frame, however fast the pointer moves.
+    const queue = () => {
+      if (!raf) raf = requestAnimationFrame(place);
+    };
+    const onMove = (e: PointerEvent) => {
+      pointer.current = { x: e.clientX, y: e.clientY };
+      queue();
+    };
+    window.addEventListener("pointermove", onMove);
+    // The window scrolling under a still pointer (dnd-kit's auto-scroll
+    // near an edge) changes the slot too.
+    window.addEventListener("scroll", queue, { passive: true });
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("scroll", queue);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groupActive]);
   // The preview re-renders the tiles where a single drag slides them, so
   // each re-splice slides them itself: where every tile was just before
   // (FLIP), then a short glide from there.
@@ -319,10 +383,14 @@ export default function DeckGrid(props: DeckGridProps) {
     const from = slideFrom.current;
     slideFrom.current = null;
     if (!from || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const h = window.innerHeight;
     document.querySelectorAll<HTMLElement>(".deck-pages .deck-cell[data-copy-key]").forEach((el) => {
       const was = from.get(el.dataset.copyKey!);
       if (!was) return;
       const now = el.getBoundingClientRect();
+      // Only what can be seen slides: a long deck has hundreds of tiles
+      // shifting off screen, and animating those is all cost.
+      if ((was.bottom < 0 || was.top > h) && (now.bottom < 0 || now.top > h)) return;
       const dx = was.left - now.left;
       const dy = was.top - now.top;
       if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
@@ -332,12 +400,12 @@ export default function DeckGrid(props: DeckGridProps) {
       });
     });
   }, [group?.preview]);
-  /** The copies with the block put where its grabbed tile sits at `at`. */
-  const withBlockAt = (list: readonly DeckCopy[], members: DeckCopy[], grabbed: string, at: number) => {
+  /** The copies with the block starting at slot `at` (or as near the end
+   *  as it fits). */
+  const withBlockAt = (list: readonly DeckCopy[], members: DeckCopy[], at: number) => {
     const moving = new Set(members.map((c) => c.key));
     const rest = list.filter((c) => !moving.has(c.key));
-    const k = members.findIndex((c) => c.key === grabbed);
-    const start = Math.max(0, Math.min(at - k, rest.length));
+    const start = Math.max(0, Math.min(at, rest.length));
     return [...rest.slice(0, start), ...members, ...rest.slice(start)];
   };
   const endDrag = () => {
@@ -366,18 +434,27 @@ export default function DeckGrid(props: DeckGridProps) {
     const cards = [copy, ...members.filter((c) => c.key !== key && c.face === 0)]
       .slice(0, DRAG_GROUP_CARDS)
       .map((c): DragCard => ({ key: c.key, src: artOf(c.key), name: c.card.name }));
+    // Slot n is where the n-th tile sits now, before anything moves.
+    slots.current = [...document.querySelectorAll<HTMLElement>(".deck-pages .deck-cell[data-copy-key]")].map(
+      (el) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.left + window.scrollX, y: r.top + window.scrollY, w: r.width, h: r.height };
+      },
+    );
+    const press = e.activatorEvent;
+    pointer.current = press instanceof PointerEvent ? { x: press.clientX, y: press.clientY } : null;
     snapshotTiles();
     const at = props.copies.findIndex((c) => c.key === key);
-    setGroup({ members, cards, preview: withBlockAt(props.copies, members, key, at) });
+    setGroup({ members, cards, preview: withBlockAt(props.copies, members, at) });
   };
+  // A keyboard drag has no pointer to test: it moves by dnd-kit's `over`,
+  // one deliberate step at a time, which gives its rects time to settle.
   const onDragOver = (e: DragOverEvent) => {
-    if (!group || !e.over) return;
+    if (!group || !e.over || !(e.activatorEvent instanceof KeyboardEvent)) return;
     const overKey = String(e.over.id);
-    // Over one of its own slots: the block is already there.
-    if (groupKeys.has(overKey)) return;
     const at = group.preview.findIndex((c) => c.key === overKey);
     if (at < 0) return;
-    const next = withBlockAt(group.preview, group.members, String(e.active.id), at);
+    const next = withBlockAt(group.preview, group.members, at);
     if (next.every((c, i) => c.key === group.preview[i].key)) return;
     snapshotTiles();
     setGroup({ ...group, preview: next });
