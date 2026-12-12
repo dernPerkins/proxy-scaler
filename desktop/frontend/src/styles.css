@@ -1783,6 +1783,67 @@ html.notch-full-screen .tabs a {
   transform: rotate(-2deg) scale(1.03);
   cursor: grabbing;
 }
+/* A Selection being dragged: the grabbed card on top and up to two more
+   under it, each at its own angle, in the single ghost's card-sized box.
+   Static — only the whole group follows the pointer. */
+.deck-drag-group {
+  position: relative;
+  display: block;
+  width: calc(100% - 24px);
+  margin: 12px;
+  aspect-ratio: 488 / 680;
+  cursor: grabbing;
+}
+.deck-drag-group-card {
+  position: absolute;
+  inset: 0;
+  display: block;
+  border-radius: 4.75% / 3.5%;
+  overflow: hidden;
+  background: var(--surface-3);
+  box-shadow:
+    0 4px 10px rgba(0, 0, 0, 0.22),
+    0 12px 28px rgba(0, 0, 0, 0.18);
+}
+.deck-drag-group-card:nth-child(1) {
+  z-index: 3;
+  transform: rotate(-2deg) scale(1.03);
+  box-shadow:
+    0 10px 24px rgba(0, 0, 0, 0.28),
+    0 24px 48px rgba(0, 0, 0, 0.22);
+}
+.deck-drag-group-card:nth-child(2) {
+  z-index: 2;
+  transform: translate(12px, 7px) rotate(6deg);
+}
+.deck-drag-group-card:nth-child(3) {
+  z-index: 1;
+  transform: translate(-13px, 9px) rotate(-9deg);
+}
+.deck-drag-group-card img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.deck-drag-group-count {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 8px;
+  border: 2px solid var(--surface);
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 12.5px;
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
 .deck-drag-ghost img {
   display: block;
   width: 100%;

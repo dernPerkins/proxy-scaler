@@ -87,6 +87,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -104,6 +105,7 @@ import {
   useSensor,
   useSensors,
   type DragEndEvent,
+  type DragOverEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
 import {
@@ -112,6 +114,7 @@ import {
   rectSortingStrategy,
   sortableKeyboardCoordinates,
   useSortable,
+  type SortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useQuery } from "@tanstack/react-query";
@@ -142,7 +145,14 @@ import { pickerRequestFor, type PickerOpenRequest } from "./PrintingPicker";
 import SetIcon from "./SetIcon";
 import type { TileLayout } from "../gridZoom";
 import { useQueuedThumb, useThumbnailQueue, type ThumbnailQueue } from "./imageGrid";
-import { bulkIsSelected, bulkOwnsPress, bulkTileClick, useBulkSelection } from "../bulkSelect";
+import {
+  bulkDragGroup,
+  bulkIsSelected,
+  bulkOwnsPress,
+  bulkReorder,
+  bulkTileClick,
+  useBulkSelection,
+} from "../bulkSelect";
 import { BulkPageHead, BulkTileMark, bulkCountLabel, type BulkAction } from "./BulkSelect";
 
 export interface DeckGridProps {
@@ -194,6 +204,24 @@ export interface DeckGridProps {
    *  selected tile's right-click menu offers. */
   bulkActions: BulkAction[];
 }
+
+/** One card of a Selection being dragged, as the floating group draws it. */
+interface DragCard {
+  key: string;
+  /** The art the tile had on screen, if it had loaded. */
+  src: string | null;
+  name: string;
+}
+
+/** How many cards the floating group shows: the grabbed one and two more.
+ *  The count on it says how many there really are. */
+const DRAG_GROUP_CARDS = 3;
+
+/** A group drag moves its tiles by re-rendering (the preview order), so
+ *  dnd-kit's own shifting of the tiles between "from" and "over" is off. */
+const noShift: SortingStrategy = () => null;
+
+const cellOf = (key: string) => document.querySelector<HTMLElement>(`[data-copy-key="${CSS_ESCAPE(key)}"]`);
 
 export default function DeckGrid(props: DeckGridProps) {
   const serverVersion = useServerVersion();
@@ -261,19 +289,109 @@ export default function DeckGrid(props: DeckGridProps) {
   const [dragging, setDragging] = useState<{ key: string; src: string | null; name: string } | null>(
     null,
   );
+  // Dragging a selected tile moves the whole Selection (bulkSelect.ts) as
+  // one block. dnd-kit's sortable shifts tiles around ONE lifted slot, so a
+  // group drag keeps its own order while it lasts: the copies with the
+  // block spliced in where the grabbed tile is being held. The Grid draws
+  // from it, so the block's slots — every one faded, like a single lifted
+  // tile — open where it will land, and the pages re-slice around them.
+  const [group, setGroup] = useState<{
+    /** The tiles that move, in the order they keep. */
+    members: DeckCopy[];
+    /** Every copy, in the order the drop would leave. */
+    preview: DeckCopy[];
+    /** What follows the pointer: the grabbed tile's art, then two more. */
+    cards: DragCard[];
+  } | null>(null);
+  const groupKeys = useMemo(() => new Set(group?.members.map((c) => c.key)), [group?.members]);
+  // The preview re-renders the tiles where a single drag slides them, so
+  // each re-splice slides them itself: where every tile was just before
+  // (FLIP), then a short glide from there.
+  const slideFrom = useRef<Map<string, DOMRect> | null>(null);
+  const snapshotTiles = () => {
+    const rects = new Map<string, DOMRect>();
+    document.querySelectorAll<HTMLElement>(".deck-pages .deck-cell[data-copy-key]").forEach((el) => {
+      rects.set(el.dataset.copyKey!, el.getBoundingClientRect());
+    });
+    slideFrom.current = rects;
+  };
+  useLayoutEffect(() => {
+    const from = slideFrom.current;
+    slideFrom.current = null;
+    if (!from || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    document.querySelectorAll<HTMLElement>(".deck-pages .deck-cell[data-copy-key]").forEach((el) => {
+      const was = from.get(el.dataset.copyKey!);
+      if (!was) return;
+      const now = el.getBoundingClientRect();
+      const dx = was.left - now.left;
+      const dy = was.top - now.top;
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+      el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "translate(0, 0)" }], {
+        duration: 180,
+        easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
+      });
+    });
+  }, [group?.preview]);
+  /** The copies with the block put where its grabbed tile sits at `at`. */
+  const withBlockAt = (list: readonly DeckCopy[], members: DeckCopy[], grabbed: string, at: number) => {
+    const moving = new Set(members.map((c) => c.key));
+    const rest = list.filter((c) => !moving.has(c.key));
+    const k = members.findIndex((c) => c.key === grabbed);
+    const start = Math.max(0, Math.min(at - k, rest.length));
+    return [...rest.slice(0, start), ...members, ...rest.slice(start)];
+  };
+  const endDrag = () => {
+    setDragging(null);
+    setGroup(null);
+    // After the Escape that cancelled it has finished bubbling.
+    setTimeout(() => (bulkReorder.active = false), 0);
+  };
   const onDragStart = (e: DragStartEvent) => {
     const key = String(e.active.id);
     const copy = props.copies.find((c) => c.key === key);
     // The floating copy shows the art the tile already has on screen —
     // read off the tile rather than queued and fetched a second time.
-    const cell = `[data-copy-key="${CSS_ESCAPE(key)}"]`;
     // The side on show: a flipped copy is picked up by its back.
-    const el = document.querySelector<HTMLImageElement>(`${cell} .deck-flip-side.is-shown .deck-tile-frame img`);
-    setDragging({ key, src: el?.currentSrc || el?.src || null, name: copy?.card.name ?? "" });
+    const artOf = (k: string) => {
+      const el = cellOf(k)?.querySelector<HTMLImageElement>(".deck-flip-side.is-shown .deck-tile-frame img");
+      return el?.currentSrc || el?.src || null;
+    };
+    bulkReorder.active = true;
+    setDragging({ key, src: artOf(key), name: copy?.card.name ?? "" });
     setMenu(null);
+    const members = copy ? bulkDragGroup(copy, props.copies, bulk.selected) : null;
+    if (!copy || !members) return;
+    // The grabbed tile, then the next selected cards (a transform tile
+    // rides with its front; it is not a card of the Selection's own).
+    const cards = [copy, ...members.filter((c) => c.key !== key && c.face === 0)]
+      .slice(0, DRAG_GROUP_CARDS)
+      .map((c): DragCard => ({ key: c.key, src: artOf(c.key), name: c.card.name }));
+    snapshotTiles();
+    const at = props.copies.findIndex((c) => c.key === key);
+    setGroup({ members, cards, preview: withBlockAt(props.copies, members, key, at) });
+  };
+  const onDragOver = (e: DragOverEvent) => {
+    if (!group || !e.over) return;
+    const overKey = String(e.over.id);
+    // Over one of its own slots: the block is already there.
+    if (groupKeys.has(overKey)) return;
+    const at = group.preview.findIndex((c) => c.key === overKey);
+    if (at < 0) return;
+    const next = withBlockAt(group.preview, group.members, String(e.active.id), at);
+    if (next.every((c, i) => c.key === group.preview[i].key)) return;
+    snapshotTiles();
+    setGroup({ ...group, preview: next });
   };
   const onDragEnd = (e: DragEndEvent) => {
-    setDragging(null);
+    if (group) {
+      const next = group.preview;
+      endDrag();
+      if (next.every((c, i) => c.key === props.copies[i]?.key)) return;
+      if (next.some((c) => c.placementId == null)) return;
+      props.reorder(next.map((c) => c.placementId!));
+      return;
+    }
+    endDrag();
     const { active, over } = e;
     if (!over || active.id === over.id) return;
     const from = props.copies.findIndex((c) => c.key === active.id);
@@ -288,8 +406,10 @@ export default function DeckGrid(props: DeckGridProps) {
 
   const cols = Math.max(1, Math.round(props.cols));
   const perPage = cols * Math.max(1, Math.round(props.rows));
+  // What is drawn: the deck, or a group drag's preview of it.
+  const shown = group?.preview ?? props.copies;
   const pages: DeckCopy[][] = [];
-  for (let i = 0; i < props.copies.length; i += perPage) pages.push(props.copies.slice(i, i + perPage));
+  for (let i = 0; i < shown.length; i += perPage) pages.push(shown.slice(i, i + perPage));
 
   // The menu's "Card back…" opens the same CardBackPicker the control row
   // shows, through the button each cell registers — one picker per card, not
@@ -341,10 +461,11 @@ export default function DeckGrid(props: DeckGridProps) {
         sensors={sensors}
         collisionDetection={closestCenter}
         onDragStart={onDragStart}
+        onDragOver={onDragOver}
         onDragEnd={onDragEnd}
-        onDragCancel={() => setDragging(null)}
+        onDragCancel={endDrag}
       >
-        <SortableContext items={props.copies.map((c) => c.key)} strategy={rectSortingStrategy}>
+        <SortableContext items={shown.map((c) => c.key)} strategy={group ? noShift : rectSortingStrategy}>
           {/* is-dragging lifts each page's sideways-scroll clipping for the
               drag: the copies shifting along slide into a neighbouring page's
               slots, outside their own page's box (styles.css). */}
@@ -375,7 +496,7 @@ export default function DeckGrid(props: DeckGridProps) {
                       }
                       partner={hover != null && partnerOf.get(hover.key) === copy.key}
                       split={splitCards.has(copy.card.id)}
-                      lifted={dragging?.key === copy.key}
+                      lifted={dragging?.key === copy.key || groupKeys.has(copy.key)}
                       selected={bulkIsSelected(copy, props.copies, bulk.selected)}
                       onBulkClick={(e) => bulkTileClick(e, copy, props.copies)}
                       c={coverage.get(copy.card.id)!}
@@ -413,7 +534,23 @@ export default function DeckGrid(props: DeckGridProps) {
             while the real tile under it, no longer "lifted", shows a frame
             before dnd-kit hides it — a flash. Letting go just lands it. */}
         <DragOverlay dropAnimation={null}>
-          {dragging ? (
+          {dragging && group ? (
+            // A dragged Selection: the grabbed card and two more, each at
+            // its own angle, like a few cards pinched together. Nothing
+            // moves inside it — it only follows the pointer.
+            <span className="deck-drag-group">
+              {group.cards.map((c) => (
+                <span key={c.key} className="deck-drag-group-card">
+                  {c.src ? (
+                    <img src={c.src} alt={c.name} draggable={false} />
+                  ) : (
+                    <span className="deck-drag-ghost-name">{c.name}</span>
+                  )}
+                </span>
+              ))}
+              <span className="deck-drag-group-count mono">{bulk.selected.size}</span>
+            </span>
+          ) : dragging ? (
             <span className="deck-drag-ghost">
               {dragging.src ? (
                 <img src={dragging.src} alt={dragging.name} draggable={false} />

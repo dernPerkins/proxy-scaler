@@ -142,6 +142,23 @@ export function bulkTogglePage(page: readonly DeckCopy[], copies: readonly DeckC
   toggleKeys(keys, !keys.every((k) => state.selected.has(k)));
 }
 
+/** The tiles that move together when `tile` is picked up to reorder: the
+ *  whole Selection (each selected front, and its transform tile) in Grid
+ *  order, when `tile` is part of it. Null when the tile moves alone. */
+export function bulkDragGroup(
+  tile: DeckCopy,
+  copies: readonly DeckCopy[],
+  selected: ReadonlySet<string>,
+): DeckCopy[] | null {
+  if (!bulkIsSelected(tile, copies, selected)) return null;
+  const members = copies.filter((c) => bulkIsSelected(c, copies, selected));
+  return members.length > 1 ? members : null;
+}
+
+/** True while the Grid is dragging tiles to reorder them. Escape then
+ *  belongs to the drag (it cancels it), not to Select Mode. */
+export const bulkReorder = { active: false };
+
 /** A press on a tile that belongs to the drag rectangle, not to the
  *  reorder drag: one with ⌘/Ctrl or Shift held. The Grid keeps it from
  *  dnd-kit. */
@@ -171,6 +188,7 @@ export function useBulkSelectGestures(copies: readonly DeckCopy[]) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || isDialogOpen() || document.querySelector(".deck-menu")) return;
+      if (bulkReorder.active) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, select, [contenteditable='true']")) return;
       if (e.key === "Escape" && (state.selected.size > 0 || state.mode)) {
