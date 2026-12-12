@@ -4578,7 +4578,7 @@ html.modal-open {
   margin-top: 4px;
 }
 
-/* ---------- Save Page Images (SavePageImagesDialog) ---------- */
+/* ---------- the Print tab's save dialog (PrintSaveDialog) ---------- */
 .save-pages-folder {
   display: flex;
   align-items: center;

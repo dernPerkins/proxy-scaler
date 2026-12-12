@@ -158,12 +158,18 @@ let nextDownloadId = 0;
  * Asking for the location first means the user can walk away instead of
  * being interrupted by a dialog once the render finally finishes.
  *
+ * `chosenPath` is where to save when the caller has already asked (the
+ * Print tab's own save dialog): the OS Save dialog is skipped, and
+ * whatever is at that path is replaced — the caller's dialog is what
+ * warned about that.
+ *
  * Throws DownloadCanceled if the user aborts; resolves normally when they
  * dismiss the save dialog.
  */
 export async function runDownload(
   filename: string,
   source: DownloadSource | (() => Promise<DownloadSource>),
+  chosenPath?: string,
 ): Promise<void> {
   if (downloadStatus) {
     throw new Error(
@@ -184,7 +190,7 @@ export async function runDownload(
       return;
     }
 
-    const path = await invokePickSavePath(filename);
+    const path = chosenPath ?? (await invokePickSavePath(filename));
     if (path == null) return; // dismissed the save dialog — not an error
     // `filename` was only the save dialog's suggestion; the user may have
     // renamed it there. The modal shows what is actually being written.
@@ -229,7 +235,7 @@ export interface FolderDownloadFile {
 /** `filename` inside `folder`, with the separator the folder's own path
  *  uses — it comes from the native dialog, so it is Windows-shaped on
  *  Windows. */
-function joinPath(folder: string, filename: string): string {
+export function joinPath(folder: string, filename: string): string {
   const separator = folder.includes("\\") && !folder.includes("/") ? "\\" : "/";
   return folder.endsWith(separator) ? folder + filename : folder + separator + filename;
 }
@@ -244,7 +250,7 @@ function joinPath(folder: string, filename: string): string {
  * A file already in the folder under the same name is replaced without
  * asking here — a folder dialog has no overwrite prompt. A caller that
  * minds asks first and passes the `folder` it settled on, which skips the
- * dialog (the Print tab's SavePageImagesDialog does both).
+ * dialog (the Print tab's PrintSaveDialog does both).
  * `label` names the export in the modal until the folder is known.
  *
  * `finished` runs once the files are saved or the attempt is abandoned

@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import ConfirmDialog from "../components/ConfirmDialog";
-import SavePageImagesDialog, {
-  type SavePageImagesChoice,
-} from "../components/SavePageImagesDialog";
+import PrintSaveDialog, {
+  type PrintSaveChoice,
+} from "../components/PrintSaveDialog";
 import ModelSelect from "../components/ModelSelect";
 import SelectMenu from "../components/SelectMenu";
 import SplitButton from "../components/SplitButton";
@@ -38,12 +38,18 @@ import { UploadCanceled } from "../uploadProgress";
 import {
   DownloadCanceled,
   runDownload,
+  joinPath,
   runFolderDownload,
   setDownloadCancel,
   setDownloadPhase,
 } from "../download";
 import { OriginalsFallbackNote } from "../components/OriginalsFallbackNote";
-import { cutFileFilename, cutFileIsPerSheet, pdfFilename } from "../pdfFilename";
+import {
+  cutFileFilename,
+  cutFileIsPerSheet,
+  defaultPdfBasename,
+  pdfFilename,
+} from "../pdfFilename";
 import { zipFilename } from "../zipFilename";
 import type {
   Cutter,
@@ -462,13 +468,61 @@ export default function PdfPage() {
   // then print, or print what there is. Holds the output that was asked
   // for, so either answer goes on to make that one.
   const [askMissing, setAskMissing] = useState<PrintOutput | null>(null);
-  // The Save Page Images dialog, while it is up: what it needs to show,
-  // and the promise generatePageImages is waiting on for its answer.
+  // The save dialog, while it is up: what it needs to show, and the
+  // promise handleGenerate is waiting on for its answer.
   const [savePages, setSavePages] = useState<{
-    formatLabel: string;
+    what: string;
     fetchNames: (fileName: string) => Promise<string[]>;
-    settle: (choice: SavePageImagesChoice | null) => void;
+    settle: (choice: PrintSaveChoice | null) => void;
   } | null>(null);
+
+  /**
+   * Ask what to call this output and which folder it goes in — the same
+   * dialog for all five, so the name and the folder chosen for one are
+   * offered for the next. Resolves null if the user cancels.
+   *
+   * The names come from the server: `stem` is the cleaned name, which the
+   * PDF and the ZIPs take whole, and `files` the pages. A server built
+   * before the route answers 404, whose bare "Not Found" says nothing a
+   * user can act on.
+   */
+  function askWhereToSave(output: PrintOutput): Promise<PrintSaveChoice | null> {
+    const pages = output === "pdf" ? null : imageOutput(output);
+    const what =
+      pages == null
+        ? "PDF"
+        : `${pages.format.toUpperCase()} Pages${pages.archive ? " ZIP" : ""}`;
+    const fetchNames = (fileName: string) =>
+      generationApi
+        .pageImageNames({
+          project_tag: projectTag ?? "",
+          entries,
+          project_name: projectName,
+          ...layout,
+          image_format: pages?.format ?? "jpg",
+          archive: pages?.archive ?? true,
+          file_name: fileName,
+        })
+        .then(
+          (names) =>
+            pages == null
+              ? [`${names.stem}.pdf`]
+              : pages.archive
+                ? [`${names.stem}.zip`]
+                : names.files,
+          (err: unknown) => {
+            if (err instanceof ApiError && err.status === 404) {
+              throw new Error(
+                "The generation server is older than this app and can't do this yet. Update it (from source: make sidecar), then try again.",
+              );
+            }
+            throw err;
+          },
+        );
+    return new Promise<PrintSaveChoice | null>((settle) =>
+      setSavePages({ what, fetchNames, settle }),
+    ).finally(() => setSavePages(null));
+  }
   const [fetchingOriginals, setFetchingOriginals] = useState(false);
   function generate(output: PrintOutput) {
     if (unprintableCount > 0) setAskMissing(output);
@@ -580,10 +634,6 @@ export default function PdfPage() {
     if (projectTag == null || serverUnavailable) return;
     setDownloading(true);
     try {
-      if (output !== "pdf") {
-        await generatePageImages(output);
-        return;
-      }
       // The server renders from its registry, so any custom art it hasn't
       // seen has to be synced AND registered first — normally already done
       // at add time, but this self-heals customs added while no server was
@@ -593,7 +643,20 @@ export default function PdfPage() {
       // than inside the callback: a failure here should stop the export,
       // not strand a chosen save path.
       await waitForTasks(await registerCustomCards(cards, projectTag, serverVersion));
-      await runDownload(pdfFilename(projectName), async () => {
+      // Inside the app, the name and the folder are asked for here, once,
+      // whatever is being made. A plain browser (`npm run dev`) has no
+      // folders to offer: everything goes through its own downloads.
+      let where: PrintSaveChoice | null = null;
+      if (isTauri()) {
+        where = await askWhereToSave(output);
+        if (where == null) return;
+      }
+      if (output !== "pdf") {
+        await generatePageImages(output, where);
+        return;
+      }
+      const savePath = where ? joinPath(where.folder, where.files[0]) : undefined;
+      await runDownload(where?.files[0] ?? pdfFilename(projectName), async () => {
         const body = {
           project_tag: projectTag,
           entries,
@@ -610,7 +673,7 @@ export default function PdfPage() {
         await awaitRenderJob(started.job_id, "Rendering PDF…");
         // A plain GET, so Rust can stream it straight to disk.
         return { url: generationApi.pdfJobResultUrl(started.job_id) };
-      });
+      }, savePath);
     } catch (err) {
       // Cancelling is a normal outcome, not something to show as an error.
       if (err instanceof DownloadCanceled || err instanceof UploadCanceled) return;
@@ -660,9 +723,13 @@ export default function PdfPage() {
    * polled job, then transfer — with two ways to take delivery: a ZIP saved
    * like any other download, or the pages saved one by one into a folder.
    * Called inside handleGenerate's try, which owns the customs sync, the
+   * save dialog (`where` is its answer; null in a plain browser), the
    * error toast and the busy flag.
    */
-  async function generatePageImages(output: Exclude<PrintOutput, "pdf">) {
+  async function generatePageImages(
+    output: Exclude<PrintOutput, "pdf">,
+    where: PrintSaveChoice | null,
+  ) {
     if (projectTag == null) return;
     const { format, archive } = imageOutput(output);
     const body: PageImagesJobRequest = {
@@ -672,6 +739,8 @@ export default function PdfPage() {
       ...layout,
       image_format: format,
       archive,
+      // The pages are named after it, in the folder and inside the ZIP.
+      file_name: where?.fileName ?? "",
     };
     const start = async () => {
       const started = await generationApi.startPageImagesJob(body);
@@ -686,41 +755,15 @@ export default function PdfPage() {
       return started;
     };
     if (archive) {
-      await runDownload(zipFilename(projectName), async () => {
-        const started = await start();
-        return { url: generationApi.pageImagesJobResultUrl(started.job_id) };
-      });
-      return;
-    }
-    // Into a folder: ask what to call the files and where they go first —
-    // and show what is already there under those names, which nothing
-    // else would (see SavePageImagesDialog). A plain browser has no
-    // folder to choose; its pages go through the browser's downloads.
-    let choice: SavePageImagesChoice | null = null;
-    if (isTauri()) {
-      choice = await new Promise<SavePageImagesChoice | null>((settle) =>
-        setSavePages({
-          formatLabel: format.toUpperCase(),
-          fetchNames: (fileName) =>
-            generationApi.pageImageNames({ ...body, file_name: fileName }).then(
-              (result) => result.files,
-              (err: unknown) => {
-                // No such route: a server built before this dialog. Its
-                // bare "Not Found" says nothing a user can act on.
-                if (err instanceof ApiError && err.status === 404) {
-                  throw new Error(
-                    "The generation server is older than this app and can't save pages into a folder yet. Update it (from source: make sidecar), then try again.",
-                  );
-                }
-                throw err;
-              },
-            ),
-          settle,
-        }),
+      await runDownload(
+        where?.files[0] ?? zipFilename(projectName),
+        async () => {
+          const started = await start();
+          return { url: generationApi.pageImagesJobResultUrl(started.job_id) };
+        },
+        where ? joinPath(where.folder, where.files[0]) : undefined,
       );
-      setSavePages(null);
-      if (choice == null) return;
-      body.file_name = choice.fileName;
+      return;
     }
     let jobId: string | null = null;
     await runFolderDownload(
@@ -738,7 +781,7 @@ export default function PdfPage() {
       () => {
         if (jobId != null) void generationApi.discardPageImagesJob(jobId).catch(() => {});
       },
-      choice?.folder,
+      where?.folder,
     );
   }
 
@@ -1635,9 +1678,10 @@ export default function PdfPage() {
             </ConfirmDialog>
           )}
           {savePages && (
-            <SavePageImagesDialog
-              formatLabel={savePages.formatLabel}
-              defaultFileName={projectName || ""}
+            <PrintSaveDialog
+              what={savePages.what}
+              defaultFileName={projectName || defaultPdfBasename()}
+              memoryKey={projectTag ?? ""}
               fetchNames={savePages.fetchNames}
               onSave={(choice) => savePages.settle(choice)}
               onCancel={() => savePages.settle(null)}

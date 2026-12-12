@@ -690,6 +690,8 @@ export interface PageImagesJobRequest extends PdfLayoutRequest {
 
 /** Mirrors PdfPageImageNamesOut. */
 export interface PageImageNames {
+  /** The cleaned name every output shares: `<stem>.pdf`, `<stem>.zip`. */
+  stem: string;
   files: string[];
 }
 

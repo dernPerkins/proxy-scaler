@@ -3,48 +3,61 @@ import { useEffect, useRef, useState } from "react";
 import { invokeExistingFiles, invokePickFolder } from "../tauri";
 import ModalOverlay from "./ModalOverlay";
 
-export interface SavePageImagesChoice {
+export interface PrintSaveChoice {
   /** What the files are named after; "" means the project's own name. */
   fileName: string;
   folder: string;
+  /** The files that will be written into `folder`, as shown. */
+  files: string[];
 }
 
-export interface SavePageImagesDialogProps {
-  /** "JPG" or "PNG", for the title. */
-  formatLabel: string;
-  /** The name offered: the project's. */
+export interface PrintSaveDialogProps {
+  /** What is being saved: "PDF", "JPG Pages", "PNG Pages ZIP". */
+  what: string;
+  /** The name offered the first time: the project's. */
   defaultFileName: string;
-  /** The file names a render under `fileName` would write. Asked of the
-   *  server (it knows the page count and the back pages) each time the
-   *  name changes; a rejection's message is shown in place of the names. */
+  /** Whose file name this is — the project. The name typed for one of a
+   *  project's outputs is offered for its others. */
+  memoryKey: string;
+  /** The files a render under `fileName` would write into the folder: one
+   *  for a PDF or a ZIP, one per page otherwise. Asked of the server (it
+   *  cleans the name, and knows the page count and the back pages) each
+   *  time the name changes; a rejection's message is shown instead. */
   fetchNames: (fileName: string) => Promise<string[]>;
-  onSave: (choice: SavePageImagesChoice) => void;
+  onSave: (choice: PrintSaveChoice) => void;
   onCancel: () => void;
 }
 
-// The folder last saved into, offered again next time. For the session
-// only: the app keeps nothing in the webview's storage, and a folder is
-// not worth a setting.
+// The folder last chosen and each project's file name, offered again next
+// time — whichever output asks. That is the point of one dialog for all
+// of them: a PDF, then the same sheet as PNGs, lands beside it under the
+// same name without choosing either again. For the session only: the app
+// keeps nothing in the webview's storage, and these are not worth a
+// setting.
 let lastFolder: string | null = null;
+const lastFileNames = new Map<string, string>();
 
 const NAME_DEBOUNCE_MS = 250;
 
-// Saving page images into a folder is a save of several files, which no
-// OS dialog models: a Save dialog names one file and asks about replacing
-// that one, a folder picker asks nothing at all — so the pages used to
-// land on top of the last export's without a word. This is the Save dialog
-// for the several-file case: what they are called, where they go, the
-// names that will be written, and which of those are already there. It
-// comes up before the render, like every other "where to?" in the app, so
-// nobody waits minutes to then be asked.
-export default function SavePageImagesDialog({
-  formatLabel,
+// The Print tab's one "save as" for every Generate option. It began with
+// page images saved into a folder — a save of several files, which no OS
+// dialog models: a Save dialog names one file and asks about replacing
+// that one, a folder picker asks nothing at all, so the pages used to
+// land on top of the last export's without a word. The PDF and the ZIPs
+// could have kept the OS Save dialog, but then each output had its own
+// idea of the name and the folder. Here they share both: what the files
+// are called, where they go, the names that will be written, and which of
+// those are already there. It comes up before the render, like every
+// other "where to?" in the app, so nobody waits minutes to then be asked.
+export default function PrintSaveDialog({
+  what,
   defaultFileName,
+  memoryKey,
   fetchNames,
   onSave,
   onCancel,
-}: SavePageImagesDialogProps) {
-  const [fileName, setFileName] = useState(defaultFileName);
+}: PrintSaveDialogProps) {
+  const [fileName, setFileName] = useState(lastFileNames.get(memoryKey) ?? defaultFileName);
   const [folder, setFolder] = useState<string | null>(lastFolder);
   const [names, setNames] = useState<string[] | null>(null);
   const [namesError, setNamesError] = useState<string | null>(null);
@@ -123,8 +136,8 @@ export default function SavePageImagesDialog({
   const replacing = existing != null && existing.length > 0;
 
   function save() {
-    if (!ready || folder == null) return;
-    onSave({ fileName: fileName.trim(), folder });
+    if (!ready || folder == null || names == null) return;
+    onSave({ fileName: fileName.trim(), folder, files: names });
   }
 
   return (
@@ -140,7 +153,7 @@ export default function SavePageImagesDialog({
         }}
       >
         <div className="modal-head">
-          <span className="modal-title">Save {formatLabel} Pages</span>
+          <span className="modal-title">Save {what}</span>
         </div>
 
         <div className="field-group">
@@ -152,7 +165,11 @@ export default function SavePageImagesDialog({
               value={fileName}
               maxLength={120}
               placeholder={defaultFileName}
-              onChange={(e) => setFileName(e.target.value)}
+              onChange={(e) => {
+                setFileName(e.target.value);
+                // Like the folder: kept as it is typed, Save or not.
+                lastFileNames.set(memoryKey, e.target.value);
+              }}
             />
           </label>
 
