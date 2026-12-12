@@ -59,8 +59,9 @@
 //   · right-click (or Control-click) anywhere on it for the menu: change
 //     printing, MPC Fill art, card back, show images, download, upscale, add
 //     another copy, remove this copy, remove all copies;
-//   · ⌘/Ctrl+Click selects it (bulkSelect.ts). In Select Mode a plain
-//     click does, and a selected tile's menu is the bulk actions instead.
+//   · ⌘/Ctrl+Click adds it to or takes it out of the selection, and
+//     Shift+Click takes a range (bulkSelect.ts). A selected tile's menu is
+//     the bulk actions instead.
 //
 // Tile art comes from the same places the rest of the app reads it:
 //

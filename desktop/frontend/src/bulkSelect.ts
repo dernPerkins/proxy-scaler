@@ -2,11 +2,15 @@
 // gestures that select them. What is drawn for it is components/
 // BulkSelect.tsx; what the bulk actions do is DecklistPage's.
 //
-// Select Mode is the state everything hangs off. The tab bar's Select pill
-// turns it on, and so does any selecting gesture: ⌘/Ctrl+Click on a tile or
-// a Page label, Shift+Click, ⌘A, or a drag rectangle. While it is on, a
-// plain click on a tile toggles it instead of opening the printing picker,
-// and every tile and Page label shows a checkbox. Escape (or the pill, or
+// Selecting works as in the Finder or File Explorer: ⌘/Ctrl+Click adds or
+// removes one tile, Shift+Click takes the range from the last tile toggled,
+// ⌘/Ctrl+Click on a Page label takes the page, ⌘A takes everything, and a
+// drag rectangle takes what it touches. A plain click is never a selecting
+// gesture: on a tile it still opens the printing picker.
+//
+// Select Mode is the state the selection's chrome hangs off: the Bulk
+// Actions Menu and the Page labels' checkboxes. The tab bar's Select pill
+// turns it on, and so does any selecting gesture. Escape (or the pill, or
 // the dock's ×) leaves it and lets go of the selection.
 //
 // The drag rectangle works as in a file explorer: press on blank space in
@@ -14,7 +18,7 @@
 // tile it touches is selected, replacing the selection. Holding ⌘/Ctrl or
 // Shift adds to the selection instead, and lets the drag start on a tile
 // (a plain press on a tile still picks it up to reorder). A plain click on
-// blank space lets go of the selection but stays in Select Mode.
+// blank space leaves Select Mode, as Escape does.
 //
 // A selection is a set of Copies (DeckCopy.key). A transform-side tile is
 // not a Copy of its own: it stands for its matched front, so selecting it
@@ -31,7 +35,7 @@ interface BulkState {
   selected: ReadonlySet<string>;
   /** The last tile toggled: where a Shift+Click range starts. */
   anchor: string | null;
-  /** Select Mode: plain clicks toggle tiles. */
+  /** Select Mode: the dock and the Page checkboxes show. */
   mode: boolean;
 }
 
@@ -112,10 +116,10 @@ function toggleKeys(keys: string[], on: boolean) {
   set({ selected: next, mode: true });
 }
 
-/** A click on a tile's art. True when the selection took it, so the Grid
- *  must not open the printing picker. */
+/** A click on a tile's art. True when the selection took it (⌘/Ctrl or
+ *  Shift was held), so the Grid must not open the printing picker. */
 export function bulkTileClick(e: MouseEvent, tile: DeckCopy, copies: readonly DeckCopy[]): boolean {
-  if (!hasClickModifier(e) && !e.shiftKey && !state.mode) return false;
+  if (!hasClickModifier(e) && !e.shiftKey) return false;
   const copy = target(tile, copies);
   if (!copy) return true;
   if (e.shiftKey && state.anchor != null) {
@@ -276,8 +280,9 @@ export function useBulkSelectGestures(copies: readonly DeckCopy[]) {
         };
         window.addEventListener("click", swallow, { capture: true, once: true });
         setTimeout(() => window.removeEventListener("click", swallow, true), 0);
-      } else if (drag.blank && state.selected.size > 0) {
-        set({ selected: new Set(), anchor: null });
+      } else if (drag.blank) {
+        // A click on blank space is the dock's ×: out of Select Mode.
+        endBulkSelect();
       }
       end();
     };

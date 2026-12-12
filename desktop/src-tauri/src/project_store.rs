@@ -2568,6 +2568,41 @@ fn set_card_quantity_in(conn: &Connection, card_id: i64, quantity: i64) -> Resul
     Ok(())
 }
 
+/// How many more copies one card gets (the Grid's bulk Add Another Copy).
+#[derive(Debug, Deserialize)]
+pub struct CardCopiesToAdd {
+    pub card_id: i64,
+    pub count: i64,
+}
+
+/// More copies of several cards in one transaction. Added to whatever each
+/// card has now, not set from what the caller last saw, so it can't undo a
+/// change made in between. A count below 1 adds nothing.
+fn add_card_copies_in(conn: &mut Connection, more: &[CardCopiesToAdd]) -> Result<(), String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for add in more {
+        if add.count < 1 {
+            continue;
+        }
+        let changed = tx
+            .execute(
+                "UPDATE project_cards SET quantity = COALESCE(quantity, 1) + ?1 WHERE id = ?2",
+                params![add.count, add.card_id],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            return Err(format!("card {} not found", add.card_id));
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn add_card_copies(app: AppHandle, more: Vec<CardCopiesToAdd>) -> Result<(), String> {
+    let mut conn = open_db(&app)?;
+    add_card_copies_in(&mut conn, &more)
+}
+
 /// One card's resolved identity, as persisted after a server-side resolve
 /// or a printing change: the pinned scryfall_id plus the refreshed display
 /// cache (canonical name, concrete set/collector for name-only lines, and
@@ -2764,6 +2799,55 @@ pub fn set_card_back(
 ) -> Result<(), String> {
     let conn = open_db(&app)?;
     set_card_back_row(&conn, card_id, &back_mode, back_image_id)
+}
+
+/// One back choice for several cards (the Grid's bulk Card Back…), in one
+/// transaction: every card takes it, or none does.
+fn set_cards_back_in(
+    conn: &mut Connection,
+    card_ids: &[i64],
+    back_mode: &str,
+    back_image_id: Option<i64>,
+) -> Result<(), String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for card_id in card_ids {
+        set_card_back_row(&tx, *card_id, back_mode, back_image_id)?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_cards_back(
+    app: AppHandle,
+    card_ids: Vec<i64>,
+    back_mode: String,
+    back_image_id: Option<i64>,
+) -> Result<(), String> {
+    let mut conn = open_db(&app)?;
+    set_cards_back_in(&mut conn, &card_ids, &back_mode, back_image_id)
+}
+
+/// The same for a Back Card: one on the Reverse of every card given.
+fn set_cards_back_card_in(
+    conn: &mut Connection,
+    card_ids: &[i64],
+    back_card: &crate::face_art::ScryfallFaceSource,
+) -> Result<(), String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for card_id in card_ids {
+        set_card_back_card_row(&tx, *card_id, back_card)?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_cards_back_card(
+    app: AppHandle,
+    card_ids: Vec<i64>,
+    back_card: crate::face_art::ScryfallFaceSource,
+) -> Result<(), String> {
+    let mut conn = open_db(&app)?;
+    set_cards_back_card_in(&mut conn, &card_ids, &back_card)
 }
 
 /// Every card in a project back to the project's Selected Back — the
@@ -5227,6 +5311,50 @@ mod tests {
 
         set_card_quantity_in(&conn, card_id, -3).expect("clamp negative");
         assert_eq!(cards_for_project(&conn, id).expect("cards")[0].quantity, Some(1));
+    }
+
+    #[test]
+    fn add_card_copies_adds_to_each_card_or_to_none() {
+        let mut conn = test_conn();
+        let id = get_or_create_unnamed_project_id(&conn).expect("create");
+        let cards =
+            import_decklist_into(&mut conn, id, "1 Sol Ring (c21) 263\n3 Island (m21) 264").expect("import");
+        let quantities = |conn: &Connection| -> Vec<Option<i64>> {
+            cards_for_project(conn, id).expect("cards").iter().map(|c| c.quantity).collect()
+        };
+        let (a, b) = (cards[0].id, cards[1].id);
+
+        let more = [
+            CardCopiesToAdd { card_id: a, count: 2 },
+            CardCopiesToAdd { card_id: b, count: 1 },
+            CardCopiesToAdd { card_id: a, count: 0 },
+        ];
+        add_card_copies_in(&mut conn, &more).expect("add");
+        assert_eq!(quantities(&conn), vec![Some(3), Some(4)]);
+
+        // A card that is gone refuses the whole batch.
+        let stale = [CardCopiesToAdd { card_id: a, count: 1 }, CardCopiesToAdd { card_id: 9999, count: 1 }];
+        assert!(add_card_copies_in(&mut conn, &stale).is_err());
+        assert_eq!(quantities(&conn), vec![Some(3), Some(4)]);
+    }
+
+    #[test]
+    fn set_cards_back_gives_every_card_the_choice_or_none() {
+        let mut conn = test_conn();
+        let id = get_or_create_unnamed_project_id(&conn).expect("create");
+        let cards =
+            import_decklist_into(&mut conn, id, "1 Sol Ring (c21) 263\n3 Island (m21) 264").expect("import");
+        let modes = |conn: &Connection| -> Vec<String> {
+            cards_for_project(conn, id).expect("cards").iter().map(|c| c.back_mode.clone()).collect()
+        };
+        let before = modes(&conn);
+        let (a, b) = (cards[0].id, cards[1].id);
+
+        assert!(set_cards_back_in(&mut conn, &[a, 9999], "blank", None).is_err());
+        assert_eq!(modes(&conn), before);
+
+        set_cards_back_in(&mut conn, &[a, b], "blank", None).expect("blank");
+        assert_eq!(modes(&conn), vec!["blank".to_string(), "blank".to_string()]);
     }
 
     #[test]

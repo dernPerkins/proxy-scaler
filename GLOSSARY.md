@@ -25,7 +25,7 @@ _Avoid:_ custom order, custom sort (the old name; "Custom" now only means Custom
 The Copies picked out in the Grid view for a bulk action (ADR 0014). A Selection holds Copies, not Project Cards, and a transform-side tile counts as its matched front. It is never saved.
 
 **Select Mode**
-The Grid view state in which a plain click on a tile adds it to or takes it out of the Selection, instead of opening the printing picker. Any selecting gesture turns it on; Escape leaves it and clears the Selection.
+The Grid view state in which the Bulk Actions Menu and the Page labels' checkboxes show. Any selecting gesture turns it on; Escape leaves it and clears the Selection. It does not change what a plain click does.
 
 **Bulk Actions Menu**
 The dock of icons at the bottom of the Grid view while Select Mode is on, holding the five actions that run over the Selection. App Settings can hide it; the same actions stay on a selected tile's right-click menu.

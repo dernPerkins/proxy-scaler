@@ -245,6 +245,9 @@ interface ProjectContextValue {
   /** Sets a card's copy count. Values below 1 are clamped to 1 — removal
    *  is removeCard's job. */
   setCardQuantity: (cardId: number, quantity: number) => void;
+  /** More copies of several cards at once (the Grid's bulk Add Another
+   *  Copy): card id to how many more. */
+  addCardCopies: (more: ReadonlyMap<number, number>) => void;
   /** Changes one card to a different printing (picked from the server's
    *  variants endpoint): pins scryfall_id and refreshes the display cache
    *  (name/set/collector/lang). Resolves once stored, so callers can
@@ -269,6 +272,10 @@ interface ProjectContextValue {
   /** Puts a Back Card (one face of a different card) on one card's
    *  Reverse, replacing any other back choice. Resolves once stored. */
   setCardBackCard: (cardId: number, backCard: ScryfallFaceSource) => Promise<void>;
+  /** The same two for several cards at once (the Grid's bulk Card Back…):
+   *  every card takes the choice, or none does. */
+  setCardsBack: (cardIds: number[], backMode: BackMode, backImageId: number | null) => Promise<void>;
+  setCardsBackCard: (cardIds: number[], backCard: ScryfallFaceSource) => Promise<void>;
   /** Print a Custom Image (picked on MPC Fill) in place of one face of a
    *  Scryfall card; `totalFaces` is the printing's face count. */
   setCardFaceArt: (
@@ -1471,6 +1478,18 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     },
     setCardQuantity: (cardId: number, quantity: number) =>
       setCardQuantityMutation.mutate({ cardId, quantity }),
+    addCardCopies: (more) => {
+      const list = [...more].map(([card_id, count]) => ({ card_id, count }));
+      if (list.length === 0) return;
+      projectApi
+        .addCardCopies(list)
+        .then(() =>
+          setCards((prev) =>
+            prev.map((c) => (more.has(c.id) ? { ...c, quantity: (c.quantity ?? 1) + more.get(c.id)! } : c)),
+          ),
+        )
+        .catch((err: Error) => setError(err.message));
+    },
     setCardPrinting: async (cardId, printing) => {
       await setCardPrintingMutation.mutateAsync({ cardId, printing });
     },
@@ -1582,6 +1601,46 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     },
     setCardBackCard: async (cardId, backCard) => {
       await setCardBackCardMutation.mutateAsync({ cardId, backCard });
+    },
+    setCardsBack: async (cardIds, backMode, backImageId) => {
+      await projectApi.setCardsBack(cardIds, backMode, backImageId);
+      // back_hash, as setCardBackMutation mirrors it.
+      const library = queryClient.getQueryData<BackImage[]>(["back-images"]);
+      const hash =
+        backMode === "image" ? (library?.find((b) => b.id === backImageId)?.content_hash ?? null) : null;
+      const ids = new Set(cardIds);
+      setCards((prev) =>
+        prev.map((c) =>
+          ids.has(c.id)
+            ? {
+                ...c,
+                back_mode: backMode,
+                back_image_id: backMode === "image" ? backImageId : null,
+                back_hash: hash,
+                back_card: null,
+                back_art: null,
+              }
+            : c,
+        ),
+      );
+    },
+    setCardsBackCard: async (cardIds, backCard) => {
+      await projectApi.setCardsBackCard(cardIds, backCard);
+      const ids = new Set(cardIds);
+      setCards((prev) =>
+        prev.map((c) =>
+          ids.has(c.id)
+            ? {
+                ...c,
+                back_mode: "card" as const,
+                back_image_id: null,
+                back_hash: null,
+                back_card: backCard,
+                back_art: null,
+              }
+            : c,
+        ),
+      );
     },
     resetCardBacks: async () => {
       await resetCardBacksMutation.mutateAsync();

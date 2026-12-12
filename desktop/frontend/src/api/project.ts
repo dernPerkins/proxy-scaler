@@ -465,6 +465,10 @@ export const projectApi = {
       rarity: printing.rarity,
       flavorName: printing.flavorName ?? null,
     }),
+  // More copies of several cards in one transaction (the Grid's bulk Add
+  // Another Copy): added to what each has now.
+  addCardCopies: (more: { card_id: number; count: number }[]) =>
+    invokeCommand<void>("add_card_copies", { more }),
   // Choose what prints on one card's Reverse. backImageId is required for
   // "image" (Rust rejects the call otherwise) and ignored for the rest.
   setCardBack: (cardId: number, backMode: BackMode, backImageId: number | null) =>
@@ -472,6 +476,12 @@ export const projectApi = {
   // Put a Back Card on one card's Reverse, replacing any other back choice.
   setCardBackCard: (cardId: number, backCard: ScryfallFaceSource) =>
     invokeCommand<void>("set_card_back_card", { cardId, backCard }),
+  // The same two for several cards in one transaction (the Grid's bulk
+  // Card Back…): every card takes the choice, or none does.
+  setCardsBack: (cardIds: number[], backMode: BackMode, backImageId: number | null) =>
+    invokeCommand<void>("set_cards_back", { cardIds, backMode, backImageId }),
+  setCardsBackCard: (cardIds: number[], backCard: ScryfallFaceSource) =>
+    invokeCommand<void>("set_cards_back_card", { cardIds, backCard }),
   // A Custom Image as the Back Card's art, in place of its Scryfall face.
   setCardBackArt: (cardId: number, customImageId: number) =>
     invokeCommand<void>("set_card_back_art", { cardId, customImageId }),

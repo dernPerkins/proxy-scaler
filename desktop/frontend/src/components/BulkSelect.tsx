@@ -1,5 +1,5 @@
 // What the Grid view draws for its bulk selection (bulkSelect.ts): the
-// check on a selected tile, the Page label's checkbox, the tab bar's Select
+// tint on a selected tile, the Page label's checkbox, the tab bar's Select
 // pill, and the Bulk Actions Menu — a dock of icons at bottom-centre while
 // Select Mode is on. The dock can be hidden in App Settings ("Show Bulk
 // Actions Menu"); the same actions are always on a selected tile's
@@ -72,20 +72,12 @@ export function BulkPageHead({
   );
 }
 
-/** Painted over a tile's art: the tint and corner check of a selected
- *  tile, or the empty box Select Mode shows on every tile. */
+/** The tint over a selected tile's art (its ring is the cell's). A
+ *  transform tile takes it when its front is selected. */
 export function BulkTileMark({ copy, copies }: { copy: DeckCopy; copies: readonly DeckCopy[] }) {
-  const { selected, mode } = useBulkSelection();
-  const on = bulkIsSelected(copy, copies, selected);
-  // One selection, one check: the pair's is on the front. The transform
-  // tile takes the tint only.
-  const front = copy.face === 0;
-  if (!on && !(front && mode)) return null;
-  return (
-    <span className={"bulk-mark" + (on ? " is-on" : "")} aria-hidden="true">
-      {front && <span className="bulk-mark-box">{on ? "✓" : ""}</span>}
-    </span>
-  );
+  const { selected } = useBulkSelection();
+  if (!bulkIsSelected(copy, copies, selected)) return null;
+  return <span className="bulk-mark" aria-hidden="true" />;
 }
 
 /** The tab bar's Select pill (DecklistPanelButtons.tsx): Select Mode's
@@ -158,7 +150,7 @@ const ICONS: Record<BulkAction["key"], ReactNode> = {
 export function BulkActionsDock({ count, actions }: { count: number; actions: BulkAction[] }) {
   return (
     <div className="bulk-dock" role="toolbar" aria-label="Bulk actions">
-      <span className="bulk-dock-count mono" title={count === 0 ? "Click Cards To Select" : bulkCountLabel(count)}>
+      <span className="bulk-dock-count mono" title={count === 0 ? `${shortcutLabel("Click")} Cards To Select` : bulkCountLabel(count)}>
         {count}
       </span>
       {actions.map((a) => (

@@ -2021,7 +2021,7 @@ html.notch-full-screen .tabs a {
 
 /* ---- The Grid view's bulk selection (bulkSelect.ts, BulkSelect.tsx) ---- */
 
-/* A selected tile: a solid ring, a tint over the art and a corner check.
+/* A selected tile: a solid ring and a tint over the art.
    The sibling hover outline is thinner and translucent, with no tint. */
 .deck-cell.is-selected {
   box-shadow:
@@ -2040,30 +2040,8 @@ html.notch-full-screen .tabs a {
   inset: 0;
   z-index: 3;
   border-radius: inherit;
-  pointer-events: none;
-}
-.bulk-mark.is-on {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
-}
-.bulk-mark-box {
-  position: absolute;
-  top: 6px;
-  left: 6px;
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  border: 2px solid #fff;
-  background: rgba(0, 0, 0, 0.35);
-  color: #fff;
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 1;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
-}
-.bulk-mark.is-on .bulk-mark-box {
-  background: var(--accent);
+  pointer-events: none;
 }
 
 /* The drag rectangle, in document coordinates. */

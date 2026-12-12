@@ -177,6 +177,7 @@ export default function DecklistPage() {
     setPlacementOrder,
     removeCardCopy,
     removeCardCopies,
+    addCardCopies,
     setCardQuantity,
     setCardPrinting,
     setCardFaceArt,
@@ -1220,7 +1221,7 @@ export default function DecklistPage() {
       run: () => {
         const more = new Map<number, number>();
         for (const c of bulkCopies) more.set(c.card.id, (more.get(c.card.id) ?? 0) + 1);
-        for (const card of bulkCards) setCardQuantity(card.id, (card.quantity ?? 1) + more.get(card.id)!);
+        addCardCopies(more);
       },
     },
     {

@@ -343,7 +343,9 @@ function CardBackModal({
   const all = targets ?? [card];
   const bulk = targets != null;
   const every = (test: (c: CardRow) => boolean) => all.every(test);
-  const { cards, setCardBack, setCardBackCard, projectTag } = useProject();
+  // One stored change for however many cards there are.
+  const allIds = all.map((c) => c.id);
+  const { cards, setCardsBack, setCardsBackCard, projectTag } = useProject();
   const queryClient = useQueryClient();
   const backCardsSupported = serverSupportsBackCards(useServerVersion());
   const backCardThumb = useBackCardThumb(card.back_card, card.back_art);
@@ -370,9 +372,7 @@ function CardBackModal({
   }, [onClose]);
 
   const pickMutation = useMutation({
-    mutationFn: async (args: { mode: BackMode; id: number | null }) => {
-      for (const c of all) await setCardBack(c.id, args.mode, args.id);
-    },
+    mutationFn: (args: { mode: BackMode; id: number | null }) => setCardsBack(allIds, args.mode, args.id),
     onSuccess: () => setError(null),
     onError: (err: Error) => setError(err.message),
   });
@@ -380,6 +380,9 @@ function CardBackModal({
   // open with onError's message, rather than closing on a choice that
   // didn't take.
   function pickAndClose(mode: BackMode, id: number | null) {
+    // A second click of a double-click lands here again while the first
+    // is still being stored.
+    if (pickMutation.isPending) return;
     pickMutation
       .mutateAsync({ mode, id })
       .then(onClose)
@@ -399,19 +402,20 @@ function CardBackModal({
         label: file.name,
       });
       await queryClient.invalidateQueries({ queryKey: ["back-images"] });
-      for (const c of all) await setCardBack(c.id, "image", added.id);
+      await setCardsBack(allIds, "image", added.id);
       return added;
     },
-    onSuccess: () => setError(null),
+    onSuccess: () => {
+      setError(null);
+      if (bulk) onClose();
+    },
     onError: (err: Error) => setError(err.message),
   });
 
   // A Back Card pick closes at once; its image downloads in the
   // background, with the card's own, like a printing pick.
   const backCardMutation = useMutation({
-    mutationFn: async (back: ScryfallFaceSource) => {
-      for (const c of all) await setCardBackCard(c.id, back);
-    },
+    mutationFn: (back: ScryfallFaceSource) => setCardsBackCard(allIds, back),
     onSuccess: (_void, back) => {
       setError(null);
       for (const c of all) {
@@ -426,6 +430,12 @@ function CardBackModal({
       setError(err.message);
     },
   });
+
+  // For one card a click picks and the picker stays open, so backs can be
+  // compared against that card. For several there is nothing to compare
+  // against: a click picks and closes.
+  const pick = (mode: BackMode, id: number | null) =>
+    bulk ? pickAndClose(mode, id) : pickMutation.mutate({ mode, id });
 
   const busy = pickMutation.isPending || uploadMutation.isPending || backCardMutation.isPending;
   const quantity = card.quantity ?? 1;
@@ -489,7 +499,7 @@ function CardBackModal({
         >
           <CardBackTile
             selected={every((c) => c.back_mode === "inherit")}
-            onSelect={() => pickMutation.mutate({ mode: "inherit", id: null })}
+            onSelect={() => pick("inherit", null)}
             onPickAndClose={() => pickAndClose("inherit", null)}
             art={
               <>
@@ -505,7 +515,7 @@ function CardBackModal({
           />
           <CardBackTile
             selected={every((c) => c.back_mode === "blank")}
-            onSelect={() => pickMutation.mutate({ mode: "blank", id: null })}
+            onSelect={() => pick("blank", null)}
             onPickAndClose={() => pickAndClose("blank", null)}
             art={
               <span className="card-back-tile-glyph">
@@ -544,7 +554,7 @@ function CardBackModal({
             <CardBackTile
               key={back.id}
               selected={every((c) => c.back_mode === "image" && c.back_image_id === back.id)}
-              onSelect={() => pickMutation.mutate({ mode: "image", id: back.id })}
+              onSelect={() => pick("image", back.id)}
               onPickAndClose={() => pickAndClose("image", back.id)}
               onView={() => void view(back)}
               art={<LibraryTileArt back={back} />}
@@ -595,7 +605,7 @@ function CardBackModal({
             {ownCount === 0
               ? "Every card takes the universal back."
               : `${ownCount} of ${cards.length} cards use their own back setting.`}{" "}
-            Double-click a back to pick it and close.
+            {bulk ? "Click a back to pick it and close." : "Double-click a back to pick it and close."}
           </span>
           <Link to="/backs" className="linklike" onClick={onClose}>
             Manage the library on the Backs tab ↗
