@@ -1,6 +1,7 @@
 import { useDecklistPanels } from "../decklistPanels";
 import { useDeckViewMode } from "../deckViewMode";
 import { shortcutLabel } from "../shortcuts";
+import { BulkSelectPill } from "./bulk-select.prototype"; // PROTOTYPE
 
 // The clickable side of Cmd/Ctrl+B and +I: two round pills in the tab
 // bar's right-hand cluster, left of the Tutorial ?, styled like it and the
@@ -18,6 +19,8 @@ export default function DecklistPanelButtons() {
   // One box around both, for the Decklist tour's step on them (tours.ts).
   return (
     <span className="panel-buttons" data-tour="panel-buttons">
+      {mode === "grid" && <BulkSelectPill />}
+      {/* ^ PROTOTYPE */}
       {mode === "grid" && (
         <PanelButton
           label={panels.cardStatusHidden ? "Show Card Status" : "Hide Card Status"}

@@ -89,6 +89,7 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent, // PROTOTYPE
   type SyntheticEvent,
 } from "react";
 import {
@@ -138,6 +139,16 @@ import { pickerRequestFor, type PickerOpenRequest } from "./PrintingPicker";
 import SetIcon from "./SetIcon";
 import type { TileLayout } from "../gridZoom";
 import { useQueuedThumb, useThumbnailQueue, type ThumbnailQueue } from "./imageGrid";
+// PROTOTYPE — bulk selection (bulk-select.prototype.tsx).
+import {
+  BulkPageHead,
+  BulkTileMark,
+  bulkActions,
+  bulkCountLabel,
+  bulkIsSelected,
+  bulkTileClick,
+  useBulk,
+} from "./bulk-select.prototype";
 
 export interface DeckGridProps {
   /** Every printed copy in print order (deckEntries.deckCopies): the
@@ -218,6 +229,7 @@ export default function DeckGrid(props: DeckGridProps) {
   // and its own transform tile, if it has one, a green one; a transform
   // tile outlines just its front, in green.
   const [hover, setHover] = useState<{ card: number; key: string; face: 0 | 1 } | null>(null);
+  const bulk = useBulk(); // PROTOTYPE
 
   // One coverage per card, shared by all its copies.
   const cards = useMemo(() => {
@@ -341,9 +353,10 @@ export default function DeckGrid(props: DeckGridProps) {
           <div className={"deck-pages" + (dragging ? " is-dragging" : "")} data-tour="deck-grid">
             {pages.map((page, pi) => (
               <section key={pi} className="deck-page">
-                <header className="deck-page-head mono">
+                {/* PROTOTYPE: was <header className="deck-page-head mono">. */}
+                <BulkPageHead page={page} copies={props.copies}>
                   Page {pi + 1} · {page.length} of {perPage} Slots
-                </header>
+                </BulkPageHead>
                 <div
                   className={
                     "deck-grid" +
@@ -366,6 +379,9 @@ export default function DeckGrid(props: DeckGridProps) {
                       partner={hover != null && partnerOf.get(hover.key) === copy.key}
                       split={splitCards.has(copy.card.id)}
                       lifted={dragging?.key === copy.key}
+                      // PROTOTYPE
+                      selected={bulkIsSelected(copy, props.copies, bulk.selected)}
+                      onBulkClick={(e) => bulkTileClick(e, copy, props.copies, bulk.variant)}
                       c={coverage.get(copy.card.id)!}
                       a={makeActions(props, copy)}
                       p={props}
@@ -417,15 +433,31 @@ export default function DeckGrid(props: DeckGridProps) {
         <TileMenu
           x={menu.x}
           y={menu.y}
-          items={menuFor(
-            coverage.get(menu.copy.card.id)!,
-            menuActions,
-            menu.copy.face === 1,
-            menu.copy.card.custom_image_id != null,
-            props.serverUnavailable,
-            () => openBackPicker(menu.copy.card),
-            () => setImages(menu.copy.card),
-          )}
+          items={
+            // PROTOTYPE: a selected tile's menu is the bulk one.
+            bulkIsSelected(menu.copy, props.copies, bulk.selected)
+              ? [
+                  {
+                    label: bulkCountLabel(props.copies, bulk.selected),
+                    head: true,
+                    action: { run: () => {}, label: "", disabled: true },
+                  },
+                  SEP,
+                  ...bulkActions(props.copies, bulk.selected).map((b) => ({
+                    label: b.label,
+                    action: { run: b.run, label: b.label, title: b.title, danger: b.danger },
+                  })),
+                ]
+              : menuFor(
+                  coverage.get(menu.copy.card.id)!,
+                  menuActions,
+                  menu.copy.face === 1,
+                  menu.copy.card.custom_image_id != null,
+                  props.serverUnavailable,
+                  () => openBackPicker(menu.copy.card),
+                  () => setImages(menu.copy.card),
+                )
+          }
           onClose={() => setMenu(null)}
         />
       )}
@@ -466,6 +498,10 @@ function SortableCell(props: {
   /** This copy is the one being dragged: its slot stays, faded, as the
    *  drop target the others shift around. */
   lifted: boolean;
+  /** PROTOTYPE: in the bulk selection, and the click that puts it there
+   *  (true when the selection took the click). */
+  selected: boolean;
+  onBulkClick: (e: ReactMouseEvent) => boolean;
   c: CardCoverage;
   a: TileActions;
   p: DeckGridProps;
@@ -608,7 +644,8 @@ function SortableCell(props: {
         (isTransform ? " is-transform" : "") +
         (sibling ? " is-sibling" : "") +
         (partner ? " is-partner" : "") +
-        (lifted ? " is-lifted" : "")
+        (lifted ? " is-lifted" : "") +
+        (props.selected ? " is-selected" : "") // PROTOTYPE
       }
       data-copy-key={copy.key}
       {...attributes}
@@ -650,6 +687,7 @@ function SortableCell(props: {
         className={`deck-tile-wrap${custom || p.serverUnavailable ? "" : " is-pickable"}`}
         onClick={(e) => {
           if ((e.target as HTMLElement).closest("button")) return;
+          if (props.onBulkClick(e)) return; // PROTOTYPE
           if (custom || p.serverUnavailable) return;
           a.openPrintingWith(
             isTransform && backCardOnItsOwn
@@ -660,6 +698,8 @@ function SortableCell(props: {
           );
         }}
       >
+        <BulkTileMark copy={copy} copies={p.copies} />
+        {/* ^ PROTOTYPE */}
         <span className={`deck-flip${flipped ? " is-flipped" : ""}`}>
           <span className="deck-flip-inner">
             <span className={`deck-flip-side is-front${flipped ? "" : " is-shown"}`}>{frontTile}</span>
@@ -1311,6 +1351,7 @@ interface MenuAction {
 
 interface MenuItem {
   sep?: true;
+  head?: true; // PROTOTYPE: the bulk menu's count row
   label?: string;
   action?: MenuAction;
 }
@@ -1464,7 +1505,7 @@ function TileMenu({
               key={i}
               type="button"
               role="menuitem"
-              className={`deck-menu-item${item.action?.danger ? " is-danger" : ""}`}
+              className={`deck-menu-item${item.action?.danger ? " is-danger" : ""}${item.head ? " bulk-menu-head" : ""}`}
               disabled={item.action?.disabled}
               title={item.action?.title}
               ref={i === 0 ? firstRef : undefined}

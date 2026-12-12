@@ -26,6 +26,14 @@ export function hasShortcutModifier(e: KeyboardEvent): boolean {
   return primary && !other && !e.altKey;
 }
 
+/** The same question of a click: ⌘+Click on a Mac, Ctrl+Click elsewhere.
+ *  (Control+Click on a Mac never gets here: it is the right-click.) */
+export function hasClickModifier(e: { metaKey: boolean; ctrlKey: boolean; altKey: boolean }): boolean {
+  const primary = IS_MAC ? e.metaKey : e.ctrlKey;
+  const other = IS_MAC ? e.ctrlKey : e.metaKey;
+  return primary && !other && !e.altKey;
+}
+
 /** How to write the modifier in tooltips: "⌘" on a Mac, "Ctrl" elsewhere. */
 export function shortcutLabel(key: string): string {
   return IS_MAC ? `⌘${key}` : `Ctrl+${key}`;

@@ -101,6 +101,8 @@ import BackToTopButton from "../components/BackToTopButton";
 import LibraryAddPanel from "../components/LibraryAddPanel";
 import AddCards from "../components/AddCards";
 import GridZoomDock from "../components/GridZoomDock";
+// PROTOTYPE — bulk selection (components/bulk-select.prototype.tsx).
+import { BulkChip, BulkHeadTakeover, BulkSelectChrome } from "../components/bulk-select.prototype";
 import { useGridCardSize } from "../gridZoom";
 import DeckCoverage from "../components/DeckCoverage";
 import { useTokensOnly } from "../tokensOnly";
@@ -1596,6 +1598,9 @@ export default function DecklistPage() {
             dpis={settings.dpi_targets}
             library={libraryById}
           />
+          {/* PROTOTYPE */}
+          <BulkChip copies={copies} />
+          <BulkHeadTakeover copies={copies}>
           <div className="decklist-actions" data-tour="deck-actions">
             <SortSelect />
             {ownBackCount > 0 && (
@@ -1635,6 +1640,7 @@ export default function DecklistPage() {
               }
             />
           </div>
+          </BulkHeadTakeover>
         </div>
 
         {serverUnavailable && (
@@ -1695,6 +1701,8 @@ export default function DecklistPage() {
           />
         )}
         {viewMode === "grid" && <GridZoomDock size={cardSize} />}
+        {/* PROTOTYPE */}
+        {viewMode === "grid" && <BulkSelectChrome copies={copies} />}
         {viewMode === "row" &&
           sortedCards.map((card) => {
             const faces = facesForCard(card);

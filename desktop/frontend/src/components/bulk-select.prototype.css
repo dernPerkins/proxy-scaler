@@ -1,0 +1,197 @@
+/* PROTOTYPE — throwaway (bulk-select.prototype.tsx). */
+
+/* A selected tile: a solid ring, a tint over the art and a corner check.
+   The sibling hover outline is thinner and translucent, with no tint. */
+.deck-cell.is-selected {
+  box-shadow:
+    0 0 0 3px var(--accent),
+    var(--deck-card-shadow);
+}
+/* A transform tile selected through its front keeps its dashes, in the
+   accent and at the ring's weight. It wins over the green partner hover. */
+.deck-cell.deck-cell.is-transform.is-selected {
+  box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.1);
+  outline: 3px dashed var(--accent);
+  outline-offset: 0;
+}
+.bulk-mark {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.bulk-mark.is-on {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.bulk-mark-box {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 2px solid #fff;
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+.bulk-mark.is-on .bulk-mark-box {
+  background: var(--accent);
+}
+
+/* The Page label. */
+.bulk-page-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.bulk-page-head.has-picked {
+  color: var(--accent);
+}
+.bulk-page-head input {
+  margin: 0;
+}
+.bulk-page-select {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  opacity: 0;
+}
+.bulk-page-head:hover .bulk-page-select,
+.bulk-page-select:focus-visible,
+.bulk-page-head.has-picked .bulk-page-select {
+  opacity: 1;
+}
+
+/* A and D: the floating bar. Left of the zoom dock's corner, under modals. */
+.bulk-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  z-index: 1500;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 180px);
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.28);
+  transform: translateX(-50%);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+html.modal-open .bulk-bar {
+  display: none;
+}
+.bulk-count {
+  padding: 0 8px 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.bulk-danger {
+  color: var(--err);
+}
+.bulk-clear {
+  margin-left: 6px;
+}
+
+/* B: the head row follows the scroll while it carries the bulk actions. */
+.decklist-head:has(.bulk-head) {
+  position: sticky;
+  top: 40px;
+  z-index: 30;
+  padding: 8px 0;
+  background: var(--bg);
+}
+.bulk-head {
+  flex-wrap: wrap;
+}
+
+/* C: the count chip beside the Ready Ring. */
+.bulk-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.bulk-chip button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  line-height: 1;
+}
+
+/* D: the Select pill while the mode is on. */
+.reveal-btn.bulk-pill-on {
+  color: var(--on-accent);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+/* The bulk menu's heading row. */
+.deck-menu-item.bulk-menu-head:disabled {
+  color: var(--accent);
+  font-weight: 600;
+  opacity: 1;
+}
+
+/* The variant switcher: bottom-left, clear of the bar and the zoom dock. */
+.proto-switcher {
+  position: fixed;
+  left: 18px;
+  bottom: 18px;
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: #e0217a;
+  color: #fff;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  font-size: 12.5px;
+}
+.proto-switcher button {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #fff;
+  font-size: 15px;
+  cursor: pointer;
+}
+.proto-switcher button:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+.proto-switcher-label {
+  padding: 0 8px;
+  white-space: nowrap;
+}
+.proto-switcher-what {
+  opacity: 0.75;
+}
