@@ -56,6 +56,15 @@ export function sizeFloor(z: number) {
   return [...CARD_SIZES].reverse().find((s) => s.zoom <= z + EPS) ?? CARD_SIZES[0];
 }
 
+/** How far, in px, a press on a tile must travel before it picks the tile
+ *  up. Smaller tiles get a shorter one: the same few px is a larger share
+ *  of a small tile, and the pick-up reads as late. M and up 5, S 3, XS 2
+ *  (Dean's, tuned by feel). */
+export function dragThreshold(z: number): number {
+  const size = sizeFloor(z).zoom;
+  return size >= 0.65 ? 5 : size >= 0.5 ? 3 : 2;
+}
+
 /** Where a released drag or an ended pinch settles: the size it is already
  *  on, otherwise the next one in the direction it was moving (the nearest
  *  when it has no direction). */

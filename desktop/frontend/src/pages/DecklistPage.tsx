@@ -1722,6 +1722,7 @@ export default function DecklistPage() {
           <DeckGrid
             tileWidth={cardSize.tileWidth}
             tileLayout={cardSize.layout}
+            zoom={cardSize.zoom}
             statusHidden={panels.cardStatusHidden}
             bulkActions={bulkActions}
             copies={copies}

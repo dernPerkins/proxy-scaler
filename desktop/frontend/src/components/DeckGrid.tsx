@@ -145,7 +145,7 @@ import CardImagesModal from "./CardImagesModal";
 import { EyeIcon, TrashIcon } from "./RowIcons";
 import { pickerRequestFor, type PickerOpenRequest } from "./PrintingPicker";
 import SetIcon from "./SetIcon";
-import type { TileLayout } from "../gridZoom";
+import { dragThreshold, type TileLayout } from "../gridZoom";
 import { useQueuedThumb, useThumbnailQueue, type ThumbnailQueue } from "./imageGrid";
 import { useDecklistPanels } from "../decklistPanels";
 import {
@@ -200,6 +200,9 @@ export interface DeckGridProps {
   /** Which parts of the tile show at this size: just the card, on tight
    *  ("art") or medium ("compact") padding, or the card and its foot. */
   tileLayout: TileLayout;
+  /** The zoom itself: sets how far a press travels before it is a drag
+   *  (gridZoom.ts, dragThreshold). */
+  zoom: number;
   /** The tab bar's Hide Card Status: no dots under a small tile, no foot
    *  under a large one. */
   statusHidden: boolean;
@@ -281,14 +284,14 @@ export default function DeckGrid(props: DeckGridProps) {
   );
 
   // Press and move to pick a copy up: nothing lifts until the pointer has
-  // travelled 5px, so a press released in place stays a click — on the art
+  // travelled a few px (fewer on smaller tiles), so a press released in place stays a click — on the art
   // that opens the printing picker, and the printing button, badges, eye and
   // trash keep theirs. Once a drag has started, dnd-kit swallows the click
   // its release would fire. The keyboard sensor picks up the focused tile with
   // Space/Enter (only the tile itself — a key on a button inside it stays
   // that button's).
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(PointerSensor, { activationConstraint: { distance: dragThreshold(props.zoom) } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
   const [dragging, setDragging] = useState<{ key: string; src: string | null; name: string } | null>(
@@ -776,7 +779,7 @@ function SortableCell(props: {
   });
   // The back picker's modal is portaled to <body> but is still this cell's
   // React child, so its events bubble up to the cell's handlers here. A press
-  // and a 5px move in the modal would lift the card behind it (dnd-kit's
+  // and a few px of movement in the modal would lift the card behind it (dnd-kit's
   // pointer activator doesn't check the target), and a right-click there
   // would open this card's menu. The cell answers only for what is inside it.
   const ownListeners = useMemo(
