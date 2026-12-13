@@ -168,6 +168,20 @@ export function bulkOwnsPress(e: SyntheticEvent): boolean {
   return hasClickModifier(n) || n.shiftKey;
 }
 
+interface TileBox {
+  targetKey: string;
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const k of a) if (!b.has(k)) return false;
+  return true;
+}
+
 /** The Grid's selecting gestures that aren't a click on a tile: the drag
  *  rectangle, ⌘A, Escape. Mounted by the Decklist page while the Grid
  *  shows; leaving the Grid ends Select Mode. */
@@ -203,64 +217,88 @@ export function useBulkSelectGestures(copies: readonly DeckCopy[]) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // The drag rectangle. All imperative: it follows the pointer every frame,
-  // scrolls the window near its top and bottom edges, and hit-tests the
-  // tiles on screen by their boxes. Drawn in document coordinates, so it
-  // grows as the window scrolls under a still pointer.
+  // The drag rectangle. All imperative: tile rectangles are snapshotted
+  // once when the drag starts, updates coalesce to one rAF per frame with
+  // GPU-composited transform positioning, and React state only updates when
+  // the selected set actually changes.
   useEffect(() => {
     let drag: { x: number; y: number; base: Set<string>; blank: boolean } | null = null;
     let box: HTMLDivElement | null = null;
     let pointer = { x: 0, y: 0 };
+    let tiles: TileBox[] = [];
+    let dirty = false;
     let raf = 0;
 
-    const update = () => {
-      if (!drag) return;
+    const measureTiles = (): TileBox[] => {
+      const current = live.current;
+      const byKey = new Map(current.map((c) => [c.key, c]));
+      const sx = window.scrollX;
+      const sy = window.scrollY;
+      const measured: TileBox[] = [];
+      document.querySelectorAll<HTMLElement>(".deck-pages .deck-cell[data-copy-key]").forEach((el) => {
+        const copy = byKey.get(el.dataset.copyKey!);
+        const resolved = copy ? target(copy, current) : null;
+        if (!resolved) return;
+        const r = el.getBoundingClientRect();
+        measured.push({
+          targetKey: resolved.key,
+          left: r.left + sx,
+          top: r.top + sy,
+          right: r.right + sx,
+          bottom: r.bottom + sy,
+        });
+      });
+      return measured;
+    };
+
+    const render = () => {
+      if (!drag || !box) return;
       const x = pointer.x + window.scrollX;
       const y = pointer.y + window.scrollY;
-      if (!box) {
-        // Nothing is drawn until the pointer has travelled: a press
-        // released in place stays a click.
-        if (Math.hypot(x - drag.x, y - drag.y) < 5) return;
-        box = document.createElement("div");
-        box.className = "bulk-marquee";
-        document.body.appendChild(box);
-        document.documentElement.classList.add("bulk-marquee-on");
-        window.getSelection()?.removeAllRanges();
-        raf = requestAnimationFrame(tick);
-      }
       const left = Math.min(x, drag.x);
       const top = Math.min(y, drag.y);
       const right = Math.max(x, drag.x);
       const bottom = Math.max(y, drag.y);
-      Object.assign(box.style, {
-        left: `${left}px`,
-        top: `${top}px`,
-        width: `${right - left}px`,
-        height: `${bottom - top}px`,
-      });
-      const byKey = new Map(live.current.map((c) => [c.key, c]));
-      const hit: DeckCopy[] = [];
-      document.querySelectorAll<HTMLElement>(".deck-pages .deck-cell[data-copy-key]").forEach((el) => {
-        const r = el.getBoundingClientRect();
-        const l = r.left + window.scrollX;
-        const t = r.top + window.scrollY;
-        if (l < right && l + r.width > left && t < bottom && t + r.height > top) {
-          const c = byKey.get(el.dataset.copyKey!);
-          if (c) hit.push(c);
+      box.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+      box.style.width = `${right - left}px`;
+      box.style.height = `${bottom - top}px`;
+
+      const next = new Set(drag.base);
+      for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        if (t.left < right && t.right > left && t.top < bottom && t.bottom > top) {
+          next.add(t.targetKey);
         }
-      });
-      set({ selected: new Set([...drag.base, ...bulkTargets(hit, live.current)]), mode: true });
+      }
+      if (!state.mode || !sameSet(state.selected, next)) {
+        set({ selected: next, mode: true });
+      }
     };
+
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(tick);
+    };
+
     const tick = () => {
-      if (!box) return;
+      raf = 0;
+      if (!box || !drag) return;
       const edge = 60;
+      const prevY = window.scrollY;
       if (pointer.y < edge) window.scrollBy(0, -14);
       else if (pointer.y > window.innerHeight - edge) window.scrollBy(0, 14);
-      update();
-      raf = requestAnimationFrame(tick);
+      const scrolled = window.scrollY !== prevY;
+      if (dirty || scrolled) {
+        dirty = false;
+        render();
+      }
+      if (scrolled) schedule();
     };
+
     const end = () => {
       cancelAnimationFrame(raf);
+      raf = 0;
+      dirty = false;
+      tiles = [];
       box?.remove();
       box = null;
       drag = null;
@@ -285,7 +323,29 @@ export function useBulkSelectGestures(copies: readonly DeckCopy[]) {
     const onMove = (e: PointerEvent) => {
       if (!drag) return;
       pointer = { x: e.clientX, y: e.clientY };
-      update();
+      if (!box) {
+        // Nothing is drawn until the pointer has travelled: a press
+        // released in place stays a click.
+        const x = pointer.x + window.scrollX;
+        const y = pointer.y + window.scrollY;
+        if (Math.hypot(x - drag.x, y - drag.y) < 5) return;
+        tiles = measureTiles();
+        box = document.createElement("div");
+        box.className = "bulk-marquee";
+        document.body.appendChild(box);
+        document.documentElement.classList.add("bulk-marquee-on");
+        window.getSelection()?.removeAllRanges();
+        render();
+        if (pointer.y < 60 || pointer.y > window.innerHeight - 60) schedule();
+        return;
+      }
+      dirty = true;
+      schedule();
+    };
+    const onScroll = () => {
+      if (!box || !drag) return;
+      dirty = true;
+      schedule();
     };
     const onUp = () => {
       if (!drag) return;
@@ -306,11 +366,13 @@ export function useBulkSelectGestures(copies: readonly DeckCopy[]) {
     };
     window.addEventListener("pointerdown", onDown);
     window.addEventListener("pointermove", onMove);
+    window.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
     return () => {
       window.removeEventListener("pointerdown", onDown);
       window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("scroll", onScroll);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
       end();

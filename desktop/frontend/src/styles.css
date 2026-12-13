@@ -2140,11 +2140,14 @@ html.notch-full-screen .tabs a {
 /* The drag rectangle, in document coordinates. */
 .bulk-marquee {
   position: absolute;
+  top: 0;
+  left: 0;
   z-index: 1400;
   border: 1px solid var(--accent);
   border-radius: 3px;
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   pointer-events: none;
+  will-change: transform, width, height;
 }
 html.bulk-marquee-on,
 html.bulk-marquee-on * {
