@@ -87,6 +87,7 @@
 import {
   useCallback,
   useEffect,
+  memo,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -146,6 +147,7 @@ import { pickerRequestFor, type PickerOpenRequest } from "./PrintingPicker";
 import SetIcon from "./SetIcon";
 import type { TileLayout } from "../gridZoom";
 import { useQueuedThumb, useThumbnailQueue, type ThumbnailQueue } from "./imageGrid";
+import { useDecklistPanels } from "../decklistPanels";
 import {
   bulkDragGroup,
   bulkIsSelected,
@@ -258,6 +260,7 @@ export default function DeckGrid(props: DeckGridProps) {
   // tile outlines just its front, in green.
   const [hover, setHover] = useState<{ card: number; key: string; face: 0 | 1 } | null>(null);
   const bulk = useBulkSelection();
+  const { bulkMenuHidden } = useDecklistPanels();
 
   // One coverage per card, shared by all its copies.
   const cards = useMemo(() => {
@@ -278,14 +281,14 @@ export default function DeckGrid(props: DeckGridProps) {
   );
 
   // Press and move to pick a copy up: nothing lifts until the pointer has
-  // travelled 8px, so a press released in place stays a click — on the art
+  // travelled 5px, so a press released in place stays a click — on the art
   // that opens the printing picker, and the printing button, badges, eye and
   // trash keep theirs. Once a drag has started, dnd-kit swallows the click
   // its release would fire. The keyboard sensor picks up the focused tile with
   // Space/Enter (only the tile itself — a key on a button inside it stays
   // that button's).
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
   const [dragging, setDragging] = useState<{ key: string; src: string | null; name: string } | null>(
@@ -454,7 +457,13 @@ export default function DeckGrid(props: DeckGridProps) {
       .slice(0, DRAG_GROUP_CARDS)
       .map((c): DragCard => ({ key: c.key, src: artOf(c.key), name: c.card.name }));
     // Slot n is where the n-th tile sits now, before anything moves.
-    const els = props.copies.map((c) => cellOf(c.key));
+    const byKey = new Map<string, HTMLElement>();
+    document
+      .querySelectorAll<HTMLElement>(".deck-pages .deck-cell[data-copy-key]")
+      .forEach((el) => {
+        byKey.set(el.dataset.copyKey!, el);
+      });
+    const els = props.copies.map((c) => byKey.get(c.key) ?? null);
     slots.current = els.map((el) => {
       const r = el?.getBoundingClientRect();
       return r
@@ -651,7 +660,11 @@ export default function DeckGrid(props: DeckGridProps) {
                   )}
                 </span>
               ))}
-              <span className="deck-drag-group-count mono">{bulk.selected.size}</span>
+              {/* The Bulk Actions Menu already says how many are selected;
+                  the stack says it only when that menu is not on show. */}
+              {(bulkMenuHidden || !bulk.mode) && (
+                <span className="deck-drag-group-count mono">{bulk.selected.size}</span>
+              )}
             </span>
           ) : dragging ? (
             <span className="deck-drag-ghost">
@@ -751,9 +764,8 @@ function SortableCell(props: {
   onMenu: (x: number, y: number) => void;
   onBackTrigger: (cardId: number, button: HTMLElement | null) => void;
 }) {
-  const { copy, sibling, partner, split, lifted, c, a, p, origin, serverThumbs, corpus, queue, ownsBackPicker } = props;
-  const { onHover, onShowImages, onMenu, onBackTrigger } = props;
-  const card = copy.card;
+  const { copy, sibling, partner, lifted } = props;
+  const { onHover, onMenu } = props;
   // No layout animation on the drop: dnd-kit's default slides the dropped
   // copy in from the rect it measured at pick-up, i.e. it draws it in its
   // ORIGINAL slot first — a one-frame flash of the old order. The new order
@@ -764,7 +776,7 @@ function SortableCell(props: {
   });
   // The back picker's modal is portaled to <body> but is still this cell's
   // React child, so its events bubble up to the cell's handlers here. A press
-  // and an 8px move in the modal would lift the card behind it (dnd-kit's
+  // and a 5px move in the modal would lift the card behind it (dnd-kit's
   // pointer activator doesn't check the target), and a right-click there
   // would open this card's menu. The cell answers only for what is inside it.
   const ownListeners = useMemo(
@@ -786,90 +798,26 @@ function SortableCell(props: {
     transform: CSS.Translate.toString(transform),
     transition,
   };
-  const custom = card.custom_image_id != null;
-  const hasSomeImages = hasImages(c);
-  // Flip turns this copy over: a double-faced card to its other face
-  // (whatever the PDF tab pairs), any other card to the back it prints with.
-  // Per copy, not per card — if the flipped face ever becomes the one that
-  // prints (as on Proxxied), it is a placement's property. Not saved: a
-  // reload shows every copy face up. The back side mounts on the first flip
-  // only, so an unflipped deck queues no extra thumbnails.
-  const { settings } = useProject();
-  const [flipped, setFlipped] = useState(false);
-  const [backMounted, setBackMounted] = useState(false);
-  const [noBackFace, setNoBackFace] = useState(false);
-  const backFace = c.faces.find((f) => f.faceLabel === "back");
-  const dfcKnown =
-    c.faces.some((f) => f.faceLabel === "back" || f.faceLabel === "front") ||
-    (card.face_art ?? []).some((fa) => fa.total_faces > 1);
-  const singleKnown = custom || (!dfcKnown && c.faces.some((f) => f.variants.length > 0));
-  const hasFace1Art = (card.face_art ?? []).some((fa) => fa.face === 1);
-  // Whether a card is double-faced is known once its faces have been
-  // downloaded or generated (or face art says so); one not known either way
-  // tries face 1, and falls back to its card back when there is none.
-  const showBackFace = !singleKnown && !noBackFace && (hasFace1Art || card.scryfall_id != null);
-  const transformOnBack = !!settings.back_printing && !!settings.back_faces_as_reverse && backFace != null;
-  // A transform side printing as a card of its own has a tile of its own
-  // (copy.face 1, docs/adr/0009): it shows that face, and both it and its
-  // front flip to the card back each prints with — that is what's on their
-  // other side now.
   const isTransform = copy.face === 1;
-  // Read off the tiles drawn, not this card's faces: a printing being
-  // downloaded shows as one placeholder face until it lands.
-  const splitDfc = isTransform || split;
-  // A Back Card printing as a card of its own (docs/adr/0012): its tile is
-  // this card's transform tile, and both tiles flip to the back any other
-  // card would take.
-  const backCardOnItsOwn = splitDfc && card.back_mode === "card" && card.back_card != null;
-  // The tile paints the image it would actually print: the FRONT face's variant
-  // at the selected model and the highest selected DPI, through the gallery thumb
-  // endpoint like every other upscale thumb. When that badge is grey — nothing
-  // generated at that pair yet — the tile keeps the source art it would show
-  // anyway. DeckTile queues it like any other tile image, so a deck still loads
-  // thumbnails as it scrolls, and a variant thumb that 404s costs that image and
-  // not the tile.
-  const goalDpi = p.dpis.length > 0 ? Math.max(...p.dpis) : null;
-  const painted =
-    goalDpi != null
-      ? c.faces[0]?.variants.find(
-          (v) => v.dpi === goalDpi && v.model === p.model && v.status === "done" && v.galleryItemId != null,
-        )
-      : undefined;
-  const paintedUrl =
-    painted?.galleryItemId != null ? generationApi.imageUrl(painted.galleryItemId, "thumb") : null;
-  const paintedBack =
-    goalDpi != null
-      ? backFace?.variants.find(
-          (v) => v.dpi === goalDpi && v.model === p.model && v.status === "done" && v.galleryItemId != null,
-        )
-      : undefined;
-  const paintedBackUrl =
-    paintedBack?.galleryItemId != null ? generationApi.imageUrl(paintedBack.galleryItemId, "thumb") : null;
-  const frontTile = isTransform && backCardOnItsOwn ? (
-    <BackSide card={card} customs={p.library} />
-  ) : isTransform ? (
-    <DeckTile
-      card={card}
-      library={p.library}
-      origin={origin}
-      serverThumbs={serverThumbs}
-      corpus={corpus}
-      queue={queue}
-      variantSrc={paintedBackUrl}
-      face={1}
-    />
-  ) : (
-    <DeckTile
-      card={card}
-      library={p.library}
-      origin={origin}
-      serverThumbs={serverThumbs}
-      corpus={corpus}
-      queue={queue}
-      variantSrc={paintedUrl}
-    />
+  // The tile's contents (CellBody) are memoized on what they draw, so the
+  // handlers they are given must not change with every render: these call
+  // through to whatever the latest render passed.
+  const latest = useRef(props);
+  latest.current = props;
+  const stable = useMemo(
+    () => ({
+      a: {
+        download: () => latest.current.a.download(),
+        upscaleAt: (dpi: number) => latest.current.a.upscaleAt(dpi),
+        removeCopy: () => latest.current.a.removeCopy(),
+        openPrintingWith: (request: PickerOpenRequest) =>
+          latest.current.a.openPrintingWith(request),
+      },
+      onBulkClick: (e: ReactMouseEvent) => latest.current.onBulkClick(e),
+      onShowImages: () => latest.current.onShowImages(),
+    }),
+    [],
   );
-
   return (
     <div
       ref={(el) => {
@@ -918,138 +866,365 @@ function SortableCell(props: {
         onMenu(e.clientX + 2, e.clientY + 2);
       }}
     >
-      {/* A click on the art (released before the pointer moved far enough to
-          drag) opens the printing picker; a Custom Image has none, so
-          nothing. A click on the trash stays the trash's. */}
-      <span
-        className={`deck-tile-wrap${custom || p.serverUnavailable ? "" : " is-pickable"}`}
-        onClick={(e) => {
-          if ((e.target as HTMLElement).closest("button")) return;
-          if (props.onBulkClick(e)) return;
-          if (custom || p.serverUnavailable) return;
-          a.openPrintingWith(
-            isTransform && backCardOnItsOwn
-              ? { source: "scryfall", face: 0, side: "back" }
-              : isTransform
-                ? transformPickerRequest(card)
-                : pickerRequestFor(card),
-          );
-        }}
-      >
-        <BulkTileMark copy={copy} copies={p.copies} />
-        <span className={`deck-flip${flipped ? " is-flipped" : ""}`}>
-          <span className="deck-flip-inner">
-            <span className={`deck-flip-side is-front${flipped ? "" : " is-shown"}`}>{frontTile}</span>
-            {backMounted && (
-              <span className={`deck-flip-side is-back${flipped ? " is-shown" : ""}`} aria-hidden={!flipped}>
-                {showBackFace && !splitDfc && !(card.back_mode === "card" && card.back_card) ? (
-                  <DeckTile
-                    card={card}
-                    library={p.library}
-                    origin={origin}
-                    serverThumbs={serverThumbs}
-                    corpus={corpus}
-                    queue={queue}
-                    variantSrc={paintedBackUrl}
-                    face={1}
-                    onFaceMissing={dfcKnown ? undefined : () => setNoBackFace(true)}
-                  />
-                ) : (
-                  <BackSide card={card} customs={p.library} projectBack={backCardOnItsOwn} />
-                )}
-              </span>
-            )}
-          </span>
-        </span>
-        {/* Painted ON the art, in a box that mirrors the art frame's own box
-            (same width, same 488/680 aspect), so the offsets in styles.css
-            are margins off the card. The trash (top-right) and Flip
-            (bottom-left) live here, on hover, so every card size has them —
-            the smaller sizes hide the foot. */}
-        <span className="deck-tile-ov">
-          {p.tileLayout !== "full" && !p.statusHidden && <StatusDots c={c} model={p.model} />}
-          <button
-            type="button"
-            className="btn-sm icon-button deck-tile-flip deck-reveal"
-            onClick={() => {
-              setBackMounted(true);
-              setFlipped((f) => !f);
-            }}
-            aria-pressed={flipped}
-            title={flipped ? "Flip to the front" : "Flip — see this copy's back"}
-            aria-label="Flip"
-          >
-            <FlipIcon />
-          </button>
-          {/* A transform side goes with its front's copy: no trash of its own. */}
-          {!isTransform && (
-            <button
-              type="button"
-              className="btn-sm btn-danger icon-button deck-tile-trash deck-reveal"
-              onClick={a.removeCopy}
-              title={
-                a.quantity > 1
-                  ? `Remove this copy (${a.quantity - 1} left)`
-                  : "Remove this card from the deck"
-              }
-              aria-label="Remove this copy"
-            >
-              <TrashIcon />
-            </button>
-          )}
-        </span>
-      </span>
-
-      {/* The foot, in the Row view's own buttons and badges: the card's back
-          swatch on the left; the coverage badges and the images modal's eye
-          in the bottom-right corner. The name and printing are printed on the
-          card itself, so the tile doesn't repeat them. */}
-      <span className="deck-cell-foot">
-        <span className="deck-cell-foot-left">
-          {/* Mounted on every copy (they share the card's back); the first
-              copy's is registered so the right-click menu's "Card Back…"
-              opens this same control. */}
-          <span
-            ref={
-              ownsBackPicker
-                ? (el) => onBackTrigger(card.id, el?.querySelector("button") ?? null)
-                : undefined
-            }
-          >
-            <CardBackPicker
-              card={card}
-              transformOnBack={transformOnBack}
-              backCardOnItsOwn={backCardOnItsOwn}
-              onOpenPicker={
-                card.scryfall_id != null && card.custom_image_id == null && !p.serverUnavailable
-                  ? () => a.openPrintingWith({ source: "scryfall", face: 0, side: "back" })
-                  : undefined
-              }
-            />
-          </span>
-        </span>
-        {/* The status IS the button: a grey badge runs its job when clicked. */}
-        <CoverageBadges c={c} model={p.model} serverUnavailable={p.serverUnavailable} onDownload={a.download} onUpscaleAt={a.upscaleAt} />
-        {/* The images live in a modal, so the grid never reflows; the
-            right-click menu opens it too, this is the shortcut. */}
-        <button
-          type="button"
-          className="btn-sm icon-button"
-          aria-label="Show images"
-          onClick={onShowImages}
-          disabled={!hasSomeImages}
-          title={
-            hasSomeImages
-              ? "Show images — every version of this card, in a modal"
-              : "Nothing to show yet — download or generate this card first"
-          }
-        >
-          <EyeIcon />
-        </button>
-      </span>
+      <CellBody
+        copy={copy}
+        split={props.split}
+        c={props.c}
+        quantity={props.a.quantity}
+        a={stable.a}
+        p={props.p}
+        origin={props.origin}
+        serverThumbs={props.serverThumbs}
+        corpus={props.corpus}
+        queue={props.queue}
+        ownsBackPicker={props.ownsBackPicker}
+        onBulkClick={stable.onBulkClick}
+        onShowImages={stable.onShowImages}
+        onBackTrigger={props.onBackTrigger}
+      />
     </div>
   );
 }
+
+interface CellBodyProps {
+  copy: DeckCopy;
+  split: boolean;
+  c: CardCoverage;
+  quantity: number;
+  a: Pick<
+    TileActions,
+    "download" | "upscaleAt" | "removeCopy" | "openPrintingWith"
+  >;
+  /** Read for what it draws only (the comparison below lists it); what it
+   *  does goes through `a` and the handlers, which are stable. */
+  p: DeckGridProps;
+  origin: ImageOrigin | null;
+  serverThumbs: boolean;
+  corpus: CorpusStamp;
+  queue: ThumbnailQueue;
+  ownsBackPicker: boolean;
+  onBulkClick: (e: ReactMouseEvent) => boolean;
+  onShowImages: () => void;
+  onBackTrigger: (cardId: number, button: HTMLElement | null) => void;
+}
+
+/** Everything inside a cell: the art, what is painted on it, the foot.
+ *  Memoized, because the cell around it re-renders whenever a drag starts,
+ *  moves or ends (dnd-kit's context) and whenever the pointer crosses a
+ *  tile (the Grid's hover): with a deck's worth of tiles drawing their
+ *  contents again each time, picking a card up waited on all of them. */
+const CellBody = memo(
+  function CellBody(props: CellBodyProps) {
+    const {
+      copy,
+      split,
+      c,
+      quantity,
+      a,
+      p,
+      origin,
+      serverThumbs,
+      corpus,
+      queue,
+      ownsBackPicker,
+    } = props;
+    const { onBulkClick, onShowImages, onBackTrigger } = props;
+    const card = copy.card;
+    const custom = card.custom_image_id != null;
+    const hasSomeImages = hasImages(c);
+    // Flip turns this copy over: a double-faced card to its other face
+    // (whatever the PDF tab pairs), any other card to the back it prints with.
+    // Per copy, not per card — if the flipped face ever becomes the one that
+    // prints (as on Proxxied), it is a placement's property. Not saved: a
+    // reload shows every copy face up. The back side mounts on the first flip
+    // only, so an unflipped deck queues no extra thumbnails.
+    const { settings } = useProject();
+    const [flipped, setFlipped] = useState(false);
+    const [backMounted, setBackMounted] = useState(false);
+    const [noBackFace, setNoBackFace] = useState(false);
+    const backFace = c.faces.find((f) => f.faceLabel === "back");
+    const dfcKnown =
+      c.faces.some((f) => f.faceLabel === "back" || f.faceLabel === "front") ||
+      (card.face_art ?? []).some((fa) => fa.total_faces > 1);
+    const singleKnown =
+      custom || (!dfcKnown && c.faces.some((f) => f.variants.length > 0));
+    const hasFace1Art = (card.face_art ?? []).some((fa) => fa.face === 1);
+    // Whether a card is double-faced is known once its faces have been
+    // downloaded or generated (or face art says so); one not known either way
+    // tries face 1, and falls back to its card back when there is none.
+    const showBackFace =
+      !singleKnown && !noBackFace && (hasFace1Art || card.scryfall_id != null);
+    const transformOnBack =
+      !!settings.back_printing &&
+      !!settings.back_faces_as_reverse &&
+      backFace != null;
+    // A transform side printing as a card of its own has a tile of its own
+    // (copy.face 1, docs/adr/0009): it shows that face, and both it and its
+    // front flip to the card back each prints with — that is what's on their
+    // other side now.
+    const isTransform = copy.face === 1;
+    // Read off the tiles drawn, not this card's faces: a printing being
+    // downloaded shows as one placeholder face until it lands.
+    const splitDfc = isTransform || split;
+    // A Back Card printing as a card of its own (docs/adr/0012): its tile is
+    // this card's transform tile, and both tiles flip to the back any other
+    // card would take.
+    const backCardOnItsOwn =
+      splitDfc && card.back_mode === "card" && card.back_card != null;
+    // The tile paints the image it would actually print: the FRONT face's variant
+    // at the selected model and the highest selected DPI, through the gallery thumb
+    // endpoint like every other upscale thumb. When that badge is grey — nothing
+    // generated at that pair yet — the tile keeps the source art it would show
+    // anyway. DeckTile queues it like any other tile image, so a deck still loads
+    // thumbnails as it scrolls, and a variant thumb that 404s costs that image and
+    // not the tile.
+    const goalDpi = p.dpis.length > 0 ? Math.max(...p.dpis) : null;
+    const painted =
+      goalDpi != null
+        ? c.faces[0]?.variants.find(
+            (v) =>
+              v.dpi === goalDpi &&
+              v.model === p.model &&
+              v.status === "done" &&
+              v.galleryItemId != null,
+          )
+        : undefined;
+    const paintedUrl =
+      painted?.galleryItemId != null
+        ? generationApi.imageUrl(painted.galleryItemId, "thumb")
+        : null;
+    const paintedBack =
+      goalDpi != null
+        ? backFace?.variants.find(
+            (v) =>
+              v.dpi === goalDpi &&
+              v.model === p.model &&
+              v.status === "done" &&
+              v.galleryItemId != null,
+          )
+        : undefined;
+    const paintedBackUrl =
+      paintedBack?.galleryItemId != null
+        ? generationApi.imageUrl(paintedBack.galleryItemId, "thumb")
+        : null;
+    const frontTile =
+      isTransform && backCardOnItsOwn ? (
+        <BackSide card={card} customs={p.library} />
+      ) : isTransform ? (
+        <DeckTile
+          card={card}
+          library={p.library}
+          origin={origin}
+          serverThumbs={serverThumbs}
+          corpus={corpus}
+          queue={queue}
+          variantSrc={paintedBackUrl}
+          face={1}
+        />
+      ) : (
+        <DeckTile
+          card={card}
+          library={p.library}
+          origin={origin}
+          serverThumbs={serverThumbs}
+          corpus={corpus}
+          queue={queue}
+          variantSrc={paintedUrl}
+        />
+      );
+
+    return (
+      <>
+        {/* A click on the art (released before the pointer moved far enough to
+            drag) opens the printing picker; a Custom Image has none, so
+            nothing. A click on the trash stays the trash's. */}
+        <span
+          className={`deck-tile-wrap${custom || p.serverUnavailable ? "" : " is-pickable"}`}
+          onClick={(e) => {
+            if ((e.target as HTMLElement).closest("button")) return;
+            if (onBulkClick(e)) return;
+            if (custom || p.serverUnavailable) return;
+            a.openPrintingWith(
+              isTransform && backCardOnItsOwn
+                ? { source: "scryfall", face: 0, side: "back" }
+                : isTransform
+                  ? transformPickerRequest(card)
+                  : pickerRequestFor(card),
+            );
+          }}
+        >
+          <BulkTileMark copy={copy} copies={p.copies} />
+          <span className={`deck-flip${flipped ? " is-flipped" : ""}`}>
+            <span className="deck-flip-inner">
+              <span
+                className={`deck-flip-side is-front${flipped ? "" : " is-shown"}`}
+              >
+                {frontTile}
+              </span>
+              {backMounted && (
+                <span
+                  className={`deck-flip-side is-back${flipped ? " is-shown" : ""}`}
+                  aria-hidden={!flipped}
+                >
+                  {showBackFace &&
+                  !splitDfc &&
+                  !(card.back_mode === "card" && card.back_card) ? (
+                    <DeckTile
+                      card={card}
+                      library={p.library}
+                      origin={origin}
+                      serverThumbs={serverThumbs}
+                      corpus={corpus}
+                      queue={queue}
+                      variantSrc={paintedBackUrl}
+                      face={1}
+                      onFaceMissing={
+                        dfcKnown ? undefined : () => setNoBackFace(true)
+                      }
+                    />
+                  ) : (
+                    <BackSide
+                      card={card}
+                      customs={p.library}
+                      projectBack={backCardOnItsOwn}
+                    />
+                  )}
+                </span>
+              )}
+            </span>
+          </span>
+          {/* Painted ON the art, in a box that mirrors the art frame's own box
+              (same width, same 488/680 aspect), so the offsets in styles.css
+              are margins off the card. The trash (top-right) and Flip
+              (bottom-left) live here, on hover, so every card size has them —
+              the smaller sizes hide the foot. */}
+          <span className="deck-tile-ov">
+            {p.tileLayout !== "full" && !p.statusHidden && (
+              <StatusDots c={c} model={p.model} />
+            )}
+            <button
+              type="button"
+              className="btn-sm icon-button deck-tile-flip deck-reveal"
+              onClick={() => {
+                setBackMounted(true);
+                setFlipped((f) => !f);
+              }}
+              aria-pressed={flipped}
+              title={
+                flipped ? "Flip to the front" : "Flip — see this copy's back"
+              }
+              aria-label="Flip"
+            >
+              <FlipIcon />
+            </button>
+            {/* A transform side goes with its front's copy: no trash of its own. */}
+            {!isTransform && (
+              <button
+                type="button"
+                className="btn-sm btn-danger icon-button deck-tile-trash deck-reveal"
+                onClick={a.removeCopy}
+                title={
+                  quantity > 1
+                    ? `Remove this copy (${quantity - 1} left)`
+                    : "Remove this card from the deck"
+                }
+                aria-label="Remove this copy"
+              >
+                <TrashIcon />
+              </button>
+            )}
+          </span>
+        </span>
+
+        {/* The foot, in the Row view's own buttons and badges: the card's back
+            swatch on the left; the coverage badges and the images modal's eye
+            in the bottom-right corner. The name and printing are printed on the
+            card itself, so the tile doesn't repeat them. */}
+        <span className="deck-cell-foot">
+          <span className="deck-cell-foot-left">
+            {/* Mounted on every copy (they share the card's back); the first
+                copy's is registered so the right-click menu's "Card Back…"
+                opens this same control. */}
+            <span
+              ref={
+                ownsBackPicker
+                  ? (el) =>
+                      onBackTrigger(
+                        card.id,
+                        el?.querySelector("button") ?? null,
+                      )
+                  : undefined
+              }
+            >
+              <CardBackPicker
+                card={card}
+                transformOnBack={transformOnBack}
+                backCardOnItsOwn={backCardOnItsOwn}
+                onOpenPicker={
+                  card.scryfall_id != null &&
+                  card.custom_image_id == null &&
+                  !p.serverUnavailable
+                    ? () =>
+                        a.openPrintingWith({
+                          source: "scryfall",
+                          face: 0,
+                          side: "back",
+                        })
+                    : undefined
+                }
+              />
+            </span>
+          </span>
+          {/* The status IS the button: a grey badge runs its job when clicked. */}
+          <CoverageBadges
+            c={c}
+            model={p.model}
+            serverUnavailable={p.serverUnavailable}
+            onDownload={a.download}
+            onUpscaleAt={a.upscaleAt}
+          />
+          {/* The images live in a modal, so the grid never reflows; the
+              right-click menu opens it too, this is the shortcut. */}
+          <button
+            type="button"
+            className="btn-sm icon-button"
+            aria-label="Show images"
+            onClick={onShowImages}
+            disabled={!hasSomeImages}
+            title={
+              hasSomeImages
+                ? "Show images — every version of this card, in a modal"
+                : "Nothing to show yet — download or generate this card first"
+            }
+          >
+            <EyeIcon />
+          </button>
+        </span>
+      </>
+    );
+  },
+  (x, y) =>
+    x.copy === y.copy &&
+    x.split === y.split &&
+    x.c === y.c &&
+    x.quantity === y.quantity &&
+    x.a === y.a &&
+    x.origin === y.origin &&
+    x.serverThumbs === y.serverThumbs &&
+    x.corpus === y.corpus &&
+    x.queue === y.queue &&
+    x.ownsBackPicker === y.ownsBackPicker &&
+    x.onBulkClick === y.onBulkClick &&
+    x.onShowImages === y.onShowImages &&
+    x.onBackTrigger === y.onBackTrigger &&
+    x.p.library === y.p.library &&
+    x.p.dpis === y.p.dpis &&
+    x.p.model === y.p.model &&
+    x.p.serverUnavailable === y.p.serverUnavailable &&
+    x.p.tileLayout === y.p.tileLayout &&
+    x.p.statusHidden === y.p.statusHidden &&
+    x.p.copies === y.p.copies,
+);
 
 /** One face of one copy's art, and nothing else: the tile the cell above
  *  turns over and puts its trash and foot around. */
