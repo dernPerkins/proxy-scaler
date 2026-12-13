@@ -33,6 +33,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import { listNavigationStep } from "../shortcuts";
 import { useDropdownPosition } from "../useDropdownPosition";
 
 export interface SelectMenuOption {
@@ -165,6 +166,14 @@ export default function SelectMenu({
     if (disabled) return;
     // In the filter box, characters (space included) are the filter's.
     const inSearch = e.target === searchRef.current;
+    if (open) {
+      const step = listNavigationStep(e.nativeEvent);
+      if (step !== 0) {
+        e.preventDefault();
+        setActive((i) => Math.max(0, Math.min(i + step, shown.length - 1)));
+        return;
+      }
+    }
     if (inSearch && e.key.length === 1) return;
     if (e.key.length === 1 && e.key !== " " && !e.metaKey && !e.ctrlKey && !e.altKey) {
       const match = typeaheadMatch(e.key);

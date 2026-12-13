@@ -45,6 +45,7 @@ export function backImageRef(back: BackImage): BackImageRef {
     hash: back.content_hash,
     includes_bleed: back.includes_bleed,
     bleed_mm: back.includes_bleed ? back.bleed_mm : null,
+    label: back.label,
   };
 }
 

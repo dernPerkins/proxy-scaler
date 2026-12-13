@@ -99,6 +99,7 @@ import SidebarColumn from "../components/SidebarColumn";
 import CollapseY from "../components/CollapseY";
 import BackToTopButton from "../components/BackToTopButton";
 import LibraryAddPanel from "../components/LibraryAddPanel";
+import ExportDecklistModal from "../components/ExportDecklistModal";
 import AddCards from "../components/AddCards";
 import GridZoomDock from "../components/GridZoomDock";
 import { BulkActionsDock, type BulkAction } from "../components/BulkSelect";
@@ -206,6 +207,7 @@ export default function DecklistPage() {
   // The Grid's card size: 100% is the card's real size (gridZoom.ts).
   const cardSize = useGridCardSize(viewMode === "grid");
   const [confirmResetBacks, setConfirmResetBacks] = useState(false);
+  const [exportDecklistOpen, setExportDecklistOpen] = useState(false);
   const readiness = useServerReadiness();
   const connection = useConnection();
   useTourOnFirstView("decklist");
@@ -998,7 +1000,6 @@ export default function DecklistPage() {
   const { galleryByCard, tasksByCard } = groupByCard(gallery, tasks);
   const { galleryByName, tasksByName } = groupByCardName(gallery, tasks);
 
-  const sortedCards = sortCards(cards, settings, placements);
   const removeCopy = (copy: DeckCopy) => {
     if (copy.placementId != null) removeCardCopy(copy.placementId);
     else if ((copy.card.quantity ?? 1) > 1) setCardQuantity(copy.card.id, (copy.card.quantity ?? 1) - 1);
@@ -1025,8 +1026,6 @@ export default function DecklistPage() {
     retry: false,
   });
   const faceCounts = faceCountsQuery.data?.face_counts ?? {};
-  // The deck walk goes through the cards with printings, in this order.
-  const walkCards = sortedCards.filter((c) => c.custom_image_id == null);
 
   /** One card's gallery items and tasks from the 3s status poll, grouped by
    *  face. */
@@ -1139,6 +1138,17 @@ export default function DecklistPage() {
     const ids = (key: string) => (key ? key.split(",").map(Number) : []);
     setDoubleFacedCards([...new Set([...ids(doubleFacedKey), ...ids(backCardKey)])]);
   }, [doubleFacedKey, backCardKey, setDoubleFacedCards]);
+  const dualFacedIds = useMemo(
+    () =>
+      new Set([
+        ...(doubleFacedKey ? doubleFacedKey.split(",").map(Number) : []),
+        ...(backCardKey ? backCardKey.split(",").map(Number) : []),
+      ]),
+    [doubleFacedKey, backCardKey],
+  );
+  const sortedCards = sortCards(cards, settings, placements, dualFacedIds);
+  // The deck walk goes through the cards with printings, in this order.
+  const walkCards = sortedCards.filter((c) => c.custom_image_id == null);
   const transformsOnTheirOwn = !(settings.back_printing && settings.back_faces_as_reverse);
   // A Back Card prints as a card of its own only while backs print at all:
   // with back printing off it is not printed, unlike a real transform side.
@@ -1163,6 +1173,7 @@ export default function DecklistPage() {
             : []),
           ...(backCardsOnTheirOwn && backCardKey ? backCardKey.split(",").map(Number) : []),
         ]),
+        dualFacedIds,
       ),
     [
       cards,
@@ -1173,6 +1184,7 @@ export default function DecklistPage() {
       doubleFacedKey,
       backCardsOnTheirOwn,
       backCardKey,
+      dualFacedIds,
     ],
   );
 
@@ -1404,7 +1416,7 @@ export default function DecklistPage() {
     </>
   );
   return (
-    <div className="layout">
+    <div className="layout layout-wide">
       <SidebarColumn hidden={sidebarHidden} animate={panels.animate}>
         {/* Adding from files at the top of the sidebar, as the Customs tab
             does. Not disabled when the server is unreachable, unlike
@@ -1440,6 +1452,21 @@ export default function DecklistPage() {
             </p>
             {orderNotes}
           </LibraryAddPanel>
+        <aside className="sidebar panel decklist-export-panel">
+          <button
+            type="button"
+            className="btn-block"
+            disabled={cards.length === 0}
+            title={
+              cards.length === 0
+                ? "Add cards to the decklist first"
+                : "View and copy the current decklist as text"
+            }
+            onClick={() => setExportDecklistOpen(true)}
+          >
+            Export Decklist
+          </button>
+        </aside>
         <aside className="sidebar panel">
           {/* First, as on the PDF and ZIP tabs: presets of the upscale
               settings below (settingsPresets.ts). */}
@@ -1801,6 +1828,9 @@ export default function DecklistPage() {
           })}
       </main>
       {bulkBackCards && <BulkCardBackModal cards={bulkBackCards} onClose={() => setBulkBackCards(null)} />}
+      {exportDecklistOpen && (
+        <ExportDecklistModal cards={sortedCards} onClose={() => setExportDecklistOpen(false)} />
+      )}
       {confirmBulkRemove && (
         <ConfirmDialog
           title={`Remove ${nCopies}?`}

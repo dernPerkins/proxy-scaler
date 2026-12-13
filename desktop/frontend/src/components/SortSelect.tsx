@@ -17,7 +17,16 @@ import SelectMenu from "./SelectMenu";
 // ("Sort: Name"): the options are the values, and a caller that already
 // labels the control (the PDF tab's "Card sorting" field) passes
 // `label={null}` for the bare control rather than getting a second label.
-const SORTS: SortPrimary[] = ["Manual", "Name", "Type", "Mana Value", "Color", "Rarity", "Set"];
+const SORTS: SortPrimary[] = [
+  "Manual",
+  "Name",
+  "Type",
+  "Mana Value",
+  "Color",
+  "Rarity",
+  "Set",
+  "Dual Faced",
+];
 
 export default function SortSelect({ label = "Sort" }: { label?: string | null }) {
   const { settings, setSettings } = useProject();

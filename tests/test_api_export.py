@@ -1332,3 +1332,124 @@ def test_default_format_blank_fill_ships_only_per_card_backs(
     )
     assert some.namelist() == ["Deck/FRONT/001.png", "Deck/BACK/001.png"]
     assert some.read("Deck/BACK/001.png") == per_card_bytes
+
+
+def test_default_format_use_card_names_handles_dfc_duplicates_unsafe_chars_and_backs(
+    client: TestClient, tmp_path: Path
+) -> None:
+    db_path = tmp_path / "test.db"
+    # Two distinct printings of Sol Ring -> "Sol Ring" and "Sol Ring (2)".
+    _seed_face(tmp_path, db_path, "tag-a", scryfall_id="sol-c21", name="Sol Ring", set_code="c21", collector_number="263")
+    _seed_face(tmp_path, db_path, "tag-a", scryfall_id="sol-cmr", name="Sol Ring", set_code="cmr", collector_number="332")
+    # Split/unsafe characters in name.
+    _seed_face(tmp_path, db_path, "tag-a", scryfall_id="fire-ice", name="Fire // Ice / Burn", set_code="mh2", collector_number="290")
+    # Double-faced card faces.
+    _seed_face(tmp_path, db_path, "tag-a", scryfall_id="delver-id", face_index=0, total_faces=2, name="Delver of Secrets", set_code="isd", collector_number="51")
+    _seed_face(tmp_path, db_path, "tag-a", scryfall_id="delver-id", face_index=1, total_faces=2, name="Insectile Aberration", set_code="isd", collector_number="51")
+    # Back Card.
+    treasure_id = "22222222-2222-2222-2222-222222222222"
+    _seed_face(tmp_path, db_path, "tag-a", scryfall_id=treasure_id, name="Treasure", set_code="tcmr", collector_number="1")
+
+    unlabeled_hash, _ = _seed_back()
+    labeled_hash, _ = _seed_back(Image.new("RGB", (200, 280), (10, 120, 200)))
+
+    resp = client.post(
+        "/api/export/zip",
+        json=_body(
+            use_card_names=True,
+            back_image_hash=unlabeled_hash,
+            back_images=[
+                {"hash": unlabeled_hash},
+                {"hash": labeled_hash, "label": "Custom / Back"},
+            ],
+            entries=[
+                _entry(scryfall_id="sol-c21", name="Sol Ring", set_code="c21", collector_number="263"),
+                _entry(scryfall_id="sol-cmr", name="Sol Ring", set_code="cmr", collector_number="332", back_mode="image", back_hash=labeled_hash),
+                _entry(scryfall_id="fire-ice", name="Fire // Ice / Burn", set_code="mh2", collector_number="290", back_mode="card", back_card={"scryfall_id": treasure_id, "source_face": 0, "name": "Treasure"}),
+                _entry(scryfall_id="delver-id", name="Delver of Secrets // Insectile Aberration", set_code="isd", collector_number="51"),
+            ],
+        ),
+    )
+    archive = _open_zip(resp)
+    assert archive.namelist() == [
+        "Deck/FRONT/Sol Ring.png",
+        "Deck/FRONT/Sol Ring (2).png",
+        "Deck/FRONT/Fire - Ice _ Burn.png",
+        "Deck/FRONT/Treasure.png",
+        "Deck/FRONT/Delver of Secrets.png",
+        "Deck/FRONT/Insectile Aberration.png",
+        "Deck/BACK/Back.png",
+        "Deck/BACK/Custom _ Back.png",
+    ]
+
+
+def test_tcgplaytest_use_card_names_preserves_index_pairing(
+    client: TestClient, tmp_path: Path
+) -> None:
+    db_path = tmp_path / "test.db"
+    _seed_face(tmp_path, db_path, "tag-a", scryfall_id="sol-id", name="Sol Ring", set_code="c21", collector_number="263")
+    _seed_face(tmp_path, db_path, "tag-a", scryfall_id="delver-id", face_index=0, total_faces=2, name="Delver of Secrets", set_code="isd", collector_number="51")
+    _seed_face(tmp_path, db_path, "tag-a", scryfall_id="delver-id", face_index=1, total_faces=2, name="Insectile Aberration", set_code="isd", collector_number="51")
+    treasure_id = "22222222-2222-2222-2222-222222222222"
+    _seed_face(tmp_path, db_path, "tag-a", scryfall_id=treasure_id, name="Treasure", set_code="tcmr", collector_number="1")
+    labeled_hash, _ = _seed_back()
+
+    resp = client.post(
+        "/api/export/zip",
+        json=_body(
+            format="tcgplaytest",
+            use_card_names=True,
+            back_faces_as_reverse=True,
+            reverse_fill="blank",
+            back_images=[{"hash": labeled_hash, "label": "Classic Back"}],
+            entries=[
+                _entry(quantity=2, scryfall_id="sol-id", name="Sol Ring", set_code="c21", collector_number="263"),
+                _entry(quantity=1, scryfall_id="delver-id", name="Delver of Secrets // Insectile Aberration", set_code="isd", collector_number="51"),
+                _entry(quantity=1, scryfall_id="sol-id", name="Sol Ring", set_code="c21", collector_number="263", back_mode="image", back_hash=labeled_hash),
+                _entry(quantity=1, scryfall_id="sol-id", name="Sol Ring", set_code="c21", collector_number="263", back_mode="card", back_card={"scryfall_id": treasure_id, "source_face": 0, "name": "Treasure"}),
+            ],
+        ),
+    )
+    archive = _open_zip(resp)
+    names = archive.namelist()
+    fronts = [n.removeprefix("Deck/FRONT/") for n in names if n.startswith("Deck/FRONT/")]
+    backs_list = [n.removeprefix("Deck/BACK/") for n in names if n.startswith("Deck/BACK/")]
+    assert fronts == [
+        "001 - Sol Ring.png",
+        "002 - Sol Ring.png",
+        "003 - Delver of Secrets.png",
+        "004 - Sol Ring.png",
+        "005 - Sol Ring.png",
+    ]
+    assert backs_list == [
+        "001 - Blank.png",
+        "002 - Blank.png",
+        "003 - Insectile Aberration.png",
+        "004 - Classic Back.png",
+        "005 - Treasure.png",
+    ]
+
+
+def test_export_job_use_card_names_with_jpg(client: TestClient, tmp_path: Path) -> None:
+    db_path = tmp_path / "test.db"
+    _seed_face(tmp_path, db_path, "tag-a", scryfall_id="sol-id", name="Sol Ring", set_code="c21", collector_number="263")
+    labeled_hash, _ = _seed_back()
+
+    resp = client.post(
+        "/api/export/zip/jobs",
+        json=_body(
+            image_format="jpg",
+            use_card_names=True,
+            back_image_hash=labeled_hash,
+            back_images=[{"hash": labeled_hash, "label": "My Back"}],
+        ),
+    )
+    assert resp.status_code == 202
+    job_id = resp.json()["job_id"]
+    status = _await_export_job(client, job_id)
+    assert status["status"] == "done"
+    archive = _open_zip(client.get(f"/api/export/zip/jobs/{job_id}/result"))
+    assert archive.namelist() == [
+        "Deck/FRONT/Sol Ring.jpg",
+        "Deck/BACK/My Back.jpg",
+    ]

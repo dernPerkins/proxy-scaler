@@ -296,6 +296,11 @@ export const CARD_GUIDE_OFFSET_MIN_SERVER_VERSION = "0.6.1";
 // this ships in; packaging/set-version.py must never rewrite it.
 export const PAGE_IMAGES_MIN_SERVER_VERSION = "0.6.1";
 
+// Named ZIP entries: ExportZipIn.use_card_names and BackImageIn.label.
+// Below this the server drops the flag and numbers entries 001/002 as
+// before, so the checkbox is disabled against older servers.
+export const EXPORT_CARD_NAMES_MIN_SERVER_VERSION = "0.6.1";
+
 function parseVersion(version: string): number[] | null {
   const parts = version.trim().split(".");
   if (parts.length === 0 || parts.length > 4) return null;
@@ -345,6 +350,11 @@ export function serverSupportsBackPrinting(serverVersion: string | null): boolea
 /** Does the connected server have the /api/export endpoints? */
 export function serverSupportsZipExport(serverVersion: string | null): boolean {
   return serverAtLeast(serverVersion, EXPORT_ZIP_MIN_SERVER_VERSION);
+}
+
+/** Does the connected server support naming ZIP entries after card names? */
+export function serverSupportsExportCardNames(serverVersion: string | null): boolean {
+  return serverAtLeast(serverVersion, EXPORT_CARD_NAMES_MIN_SERVER_VERSION);
 }
 
 /** Does the connected server understand use_originals (and the download

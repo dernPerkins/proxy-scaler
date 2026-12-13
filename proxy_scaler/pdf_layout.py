@@ -1852,6 +1852,7 @@ class BackSource:
     path: Path
     includes_bleed: bool = False
     bleed_mm: float | None = None
+    label: str = ""
 
 
 # The manifest key the legacy single-back kwargs are filed under, so the

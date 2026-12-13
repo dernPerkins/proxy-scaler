@@ -100,7 +100,7 @@ export default function TasksPage() {
     : undefined;
 
   return (
-    <div>
+    <div className="page-bounded">
       <h2>Tasks</h2>
 
       <div className="summary-row" data-tour="tasks-summary" data-tour-fit>

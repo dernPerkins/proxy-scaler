@@ -11,6 +11,7 @@
 // (.scratch/token-search-prototype/).
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type Dispatch,
@@ -36,7 +37,13 @@ import { errorText, toast } from "../toasts";
 import ModalOverlay from "./ModalOverlay";
 import SelectMenu from "./SelectMenu";
 import SplitPill from "./SplitPill";
-import { ENTER_KEY, hasShortcutModifier, shortcutLabel } from "../shortcuts";
+import {
+  ENTER_KEY,
+  hasShortcutModifier,
+  listNavigationStep,
+  shortcutLabel,
+  vimListNavLabel,
+} from "../shortcuts";
 import { PrintingGridModal, type PickerSource } from "./PrintingPicker";
 
 /** The project's import settings, which searches and adds follow too. */
@@ -442,6 +449,7 @@ function useQuickAdd(
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  const [navTick, setNavTick] = useState(0);
   const [lastAdded, setLastAdded] = useState<string | null>(null);
   const search = useCardSearch(query, lang, 8, tokensOnly);
   const hits = search.hits;
@@ -455,11 +463,12 @@ function useQuickAdd(
     setOpen(false);
   }
   function onKeyDown(e: ReactKeyboardEvent) {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    const step = listNavigationStep(e.nativeEvent);
+    if (step !== 0) {
       e.preventDefault();
       setOpen(true);
-      const step = e.key === "ArrowDown" ? 1 : -1;
       setActive((i) => (hits.length ? (i + step + hits.length) % hits.length : 0));
+      setNavTick((t) => t + 1);
     } else if (e.key === "Enter") {
       const hit = hits[active];
       if (!hit) return;
@@ -486,6 +495,7 @@ function useQuickAdd(
     setOpen,
     active,
     setActive,
+    navTick,
     hits,
     search,
     add,
@@ -531,7 +541,7 @@ function useCmdK(onCmdK: () => void) {
   ref.current = onCmdK;
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (hasShortcutModifier(e) && !e.shiftKey && e.code === "KeyK") {
         e.preventDefault();
         ref.current();
       }
@@ -571,8 +581,21 @@ export function SearchStatus({ search, query }: { search: CardSearch; query: str
  *  agree on which card Enter adds. */
 function ResultList({ quick, className }: { quick: QuickAdd; className: string }) {
   const thumb = useThumb();
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [quick.hits]);
+
+  useLayoutEffect(() => {
+    if (quick.navTick <= 0) return;
+    listRef.current
+      ?.querySelector<HTMLElement>(`[data-index="${quick.active}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [quick.active, quick.navTick]);
+
   return (
-    <div className={className} role="listbox">
+    <div ref={listRef} className={className} role="listbox">
       {quick.hits.map((hit, i) => {
         const src = hit.default && thumb(hit.default);
         return (
@@ -580,6 +603,7 @@ function ResultList({ quick, className }: { quick: QuickAdd; className: string }
             key={hit.oracle_id}
             type="button"
             role="option"
+            data-index={i}
             aria-selected={i === quick.active}
             className={`add-cards-option add-cards-result${i === quick.active ? " active" : ""}`}
             onMouseMove={() => quick.setActive(i)}
@@ -638,6 +662,8 @@ function Palette({
   // (the ones that failed) wait there; Paste a List… says how many.
   const [listMode, setListMode] = useState(false);
   const [cmd, setCmd] = useState(0);
+  const [cmdNavTick, setCmdNavTick] = useState(0);
+  const cmdListRef = useRef<HTMLDivElement>(null);
   const waiting = countLines(draft);
   const commands: { label: string; hint: string; run: () => void; disabled?: boolean }[] = [
     {
@@ -665,6 +691,13 @@ function Palette({
   ];
   const showCommands = !listMode && quick.query.trim().length < 2;
 
+  useLayoutEffect(() => {
+    if (!showCommands || cmdNavTick <= 0) return;
+    cmdListRef.current
+      ?.querySelector<HTMLElement>(`[data-index="${cmd}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [showCommands, cmd, cmdNavTick]);
+
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape" && !e.defaultPrevented) {
@@ -678,16 +711,20 @@ function Palette({
   }, [listMode, onClose]);
 
   function onKeyDown(e: ReactKeyboardEvent<HTMLInputElement>) {
-    if (showCommands && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-      e.preventDefault();
-      setCmd((i) => (i + (e.key === "ArrowDown" ? 1 : -1) + commands.length) % commands.length);
-      return;
-    }
-    if (showCommands && e.key === "Enter") {
-      e.preventDefault();
-      const c = commands[cmd];
-      if (!c.disabled) c.run();
-      return;
+    if (showCommands) {
+      const step = listNavigationStep(e.nativeEvent);
+      if (step !== 0) {
+        e.preventDefault();
+        setCmd((i) => (i + step + commands.length) % commands.length);
+        setCmdNavTick((t) => t + 1);
+        return;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const c = commands[cmd];
+        if (!c.disabled) c.run();
+        return;
+      }
     }
     // Results: Enter adds and the palette stays open for the next card.
     quick.onKeyDown(e);
@@ -764,12 +801,13 @@ function Palette({
               />
             </div>
             {showCommands ? (
-              <div className="add-cards-palette-body" role="listbox">
+              <div ref={cmdListRef} className="add-cards-palette-body" role="listbox">
                 {commands.map((c, i) => (
                   <button
                     key={c.label}
                     type="button"
                     role="option"
+                    data-index={i}
                     aria-selected={i === cmd}
                     className={`add-cards-option add-cards-command${i === cmd ? " active" : ""}`}
                     onMouseMove={() => setCmd(i)}
@@ -785,6 +823,9 @@ function Palette({
               <ResultList quick={quick} className="add-cards-palette-body" />
             )}
             <div className="add-cards-palette-foot">
+              <span>
+                <kbd>↑↓</kbd> / <kbd>{vimListNavLabel()}</kbd> Move
+              </span>
               <span>
                 <kbd>{ENTER_KEY}</kbd> Add
               </span>
@@ -933,8 +974,19 @@ function CardSearchField({
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  const [navTick, setNavTick] = useState(0);
+  const menuRef = useRef<HTMLSpanElement>(null);
   const search = useCardSearch(query, lang);
-  useEffect(() => setActive(0), [search.hits]);
+  useEffect(() => {
+    setActive(0);
+    if (menuRef.current) menuRef.current.scrollTop = 0;
+  }, [search.hits]);
+  useLayoutEffect(() => {
+    if (!open || navTick <= 0) return;
+    menuRef.current
+      ?.querySelector<HTMLElement>(`[data-index="${active}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [open, active, navTick]);
   const choose = (hit: CardSearchHit) => {
     onChoose(hit);
     setOpen(false);
@@ -957,12 +1009,13 @@ function CardSearchField({
         onBlur={() => setTimeout(() => setOpen(false), 120)}
         onKeyDown={(e) => {
           const hits = search.hits;
-          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          const step = listNavigationStep(e.nativeEvent);
+          if (step !== 0) {
             // Not the picker's grid, which moves on arrows too.
             e.preventDefault();
             e.stopPropagation();
-            const step = e.key === "ArrowDown" ? 1 : -1;
             setActive((i) => (hits.length ? (i + step + hits.length) % hits.length : 0));
+            setNavTick((t) => t + 1);
           } else if (e.key === "Enter" && hits[active]) {
             e.preventDefault();
             choose(hits[active]);
@@ -974,12 +1027,13 @@ function CardSearchField({
         }}
       />
       {open && query.trim().length >= 2 && (
-        <span className="card-search-menu" role="listbox">
+        <span ref={menuRef} className="card-search-menu" role="listbox">
           {search.hits.map((hit, i) => (
             <button
               key={hit.oracle_id}
               type="button"
               role="option"
+              data-index={i}
               aria-selected={i === active}
               className={`add-cards-option card-search-option${i === active ? " active" : ""}`}
               onMouseMove={() => setActive(i)}

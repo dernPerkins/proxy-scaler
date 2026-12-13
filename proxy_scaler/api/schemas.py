@@ -163,6 +163,9 @@ class BackImageIn(BaseModel):
     hash: str
     includes_bleed: bool = False
     bleed_mm: float | None = Field(default=None, ge=0, le=10)
+    # Library label (when sent by the client), used to name BACK/ entries
+    # in ZIP exports when use_card_names is enabled.
+    label: str = ""
 
 
 class ResolveIn(BaseModel):
@@ -909,6 +912,10 @@ class ExportZipIn(BaseModel):
     # onto its own card's BACK/ entry. Off, both faces are their own
     # fronts and every BACK/ follows the per-card / project back choice.
     back_faces_as_reverse: bool = True
+    # Name archive entries after each card (or back label) rather than
+    # bare 001/002 numbers. TCGPlaytest exports keep a leading zero-padded
+    # index so FRONT/ and BACK/ continue to pair in natural order.
+    use_card_names: bool = False
 
 
 class ExportZipPreviewOut(BaseModel):

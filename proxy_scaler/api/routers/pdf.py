@@ -188,7 +188,7 @@ def resolve_back_manifest(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if path is not None:
             resolved[back.hash] = BackSource(
-                path, includes_bleed=back.includes_bleed, bleed_mm=back.bleed_mm
+                path, includes_bleed=back.includes_bleed, bleed_mm=back.bleed_mm, label=back.label
             )
     return resolved
 

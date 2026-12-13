@@ -12,7 +12,7 @@
 // Everything here stages through the deck walk like a printing pick and is
 // applied on Confirm. Chosen from a prototype
 // (.scratch/back-card-picker-prototype/).
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { bleedTrimStyle } from "../cardTrim";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { generationApi } from "../api/generation";
@@ -26,7 +26,7 @@ import type { BackImage, BackMode, CardSearchHit, CardVariant, CustomImage, Imag
 import { useBackLibrary } from "../cardBacks";
 import { useProject } from "../context/ProjectContext";
 import { ACCEPTED_IMAGE_TYPES, readPickedImage } from "../imageUpload";
-import { hasShortcutModifier } from "../shortcuts";
+import { hasShortcutModifier, listNavigationStep } from "../shortcuts";
 import { SearchStatus, TokensOnlySwitch, useCardSearch } from "./AddCards";
 import { useBackCardThumb, useBackThumb } from "./CardBackPicker";
 import type { BackChange, Side, StagedChanges } from "./PrintingPicker";
@@ -257,11 +257,22 @@ export function PickerSearch(props: { onChoose: (v: CardVariant) => void }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  const [navTick, setNavTick] = useState(0);
   // The picker's own Tokens Only, off each time it opens: Add Cards' is
   // left alone, so a token search here never hides cards there.
   const [tokensOnly, setTokensOnly] = useState(false);
   const search = useCardSearch(query, null, 8, tokensOnly);
-  useEffect(() => setActive(0), [search.hits]);
+  const menuRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    setActive(0);
+    if (menuRef.current) menuRef.current.scrollTop = 0;
+  }, [search.hits]);
+  useLayoutEffect(() => {
+    if (!open || navTick <= 0) return;
+    menuRef.current
+      ?.querySelector<HTMLElement>(`[data-index="${active}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [open, active, navTick]);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // ⌘T / Ctrl+T. Captured, so Add Cards' own ⌘T behind the modal stays
@@ -305,12 +316,13 @@ export function PickerSearch(props: { onChoose: (v: CardVariant) => void }) {
           onBlur={() => setTimeout(() => setOpen(false), 120)}
           onKeyDown={(e) => {
             const hits = search.hits;
-            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            const step = listNavigationStep(e.nativeEvent);
+            if (step !== 0) {
               // Not the picker's grid, which moves on arrows too.
               e.preventDefault();
               e.stopPropagation();
-              const step = e.key === "ArrowDown" ? 1 : -1;
               setActive((i) => (hits.length ? (i + step + hits.length) % hits.length : 0));
+              setNavTick((t) => t + 1);
             } else if (e.key === "Enter" && hits[active]) {
               e.preventDefault();
               choose(hits[active]);
@@ -322,12 +334,13 @@ export function PickerSearch(props: { onChoose: (v: CardVariant) => void }) {
           }}
         />
         {open && query.trim().length >= 2 && (
-          <span className="card-search-menu" role="listbox">
+          <span ref={menuRef} className="card-search-menu" role="listbox">
             {search.hits.map((hit, i) => (
               <button
                 key={hit.oracle_id}
                 type="button"
                 role="option"
+                data-index={i}
                 aria-selected={i === active}
                 className={`add-cards-option card-search-option${i === active ? " active" : ""}`}
                 onMouseMove={() => setActive(i)}

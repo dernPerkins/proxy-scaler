@@ -921,6 +921,8 @@ pub struct ProjectSettings {
     pub export_with_bleed: bool,
     #[serde(default = "default_export_bleed_mm")]
     pub export_bleed_mm: f64,
+    #[serde(default)]
+    pub export_use_card_names: bool,
     // The ZIP export's back rules — see LEGACY_PROJECTS_COLUMNS. Same
     // defaulting reason as the output options above.
     #[serde(default = "default_reverse_fill")]
@@ -1097,6 +1099,7 @@ impl Default for ProjectSettings {
             export_image_format: default_export_image_format(),
             export_with_bleed: false,
             export_bleed_mm: default_export_bleed_mm(),
+            export_use_card_names: false,
             export_reverse_fill: default_reverse_fill(),
             export_back_faces_as_reverse: true,
             custom_upscale: default_custom_upscale(),
@@ -1617,6 +1620,7 @@ fn legacy_settings_for_project(conn: &Connection, project_id: i64) -> Result<Pro
         export_image_format: loaded.export_image_format,
         export_with_bleed: loaded.export_with_bleed,
         export_bleed_mm: loaded.export_bleed_mm,
+        export_use_card_names: false,
         export_reverse_fill: loaded.export_reverse_fill,
         export_back_faces_as_reverse: loaded.export_back_faces_as_reverse,
         custom_upscale: loaded.custom_upscale,
@@ -5054,6 +5058,7 @@ mod tests {
         assert_eq!(loaded.export_image_format, "jpg");
         assert!(!loaded.export_with_bleed);
         assert_eq!(loaded.export_bleed_mm, 3.0);
+        assert!(!loaded.export_use_card_names);
         assert_eq!(loaded.export_reverse_fill, "back_image");
         assert!(loaded.export_back_faces_as_reverse);
 
@@ -5061,6 +5066,7 @@ mod tests {
             export_image_format: "png".to_string(),
             export_with_bleed: true,
             export_bleed_mm: 2.5,
+            export_use_card_names: true,
             export_reverse_fill: "blank".to_string(),
             export_back_faces_as_reverse: false,
             ..ProjectSettings::default()
@@ -5070,6 +5076,7 @@ mod tests {
         assert_eq!(loaded.export_image_format, "png");
         assert!(loaded.export_with_bleed);
         assert_eq!(loaded.export_bleed_mm, 2.5);
+        assert!(loaded.export_use_card_names);
         assert_eq!(loaded.export_reverse_fill, "blank");
         assert!(!loaded.export_back_faces_as_reverse);
     }
@@ -5250,12 +5257,14 @@ mod tests {
         obj.remove("export_image_format");
         obj.remove("export_with_bleed");
         obj.remove("export_bleed_mm");
+        obj.remove("export_use_card_names");
         obj.remove("export_reverse_fill");
         obj.remove("export_back_faces_as_reverse");
         let settings: ProjectSettings = serde_json::from_value(json).expect("deserialize");
         assert_eq!(settings.export_image_format, "jpg");
         assert!(!settings.export_with_bleed);
         assert_eq!(settings.export_bleed_mm, 3.0);
+        assert!(!settings.export_use_card_names);
         assert_eq!(settings.export_reverse_fill, "back_image");
         assert!(settings.export_back_faces_as_reverse);
     }

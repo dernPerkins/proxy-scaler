@@ -62,7 +62,17 @@ function colorKey(card: CardRow): string | null {
   return card.colors == null ? null : colorOrder(card.colors);
 }
 
-const SORT_KEYS: Record<Exclude<SortPrimary, "Manual">, (c: CardRow) => SortKey> = {
+/** True when a card prints two faces (a double-faced printing known from
+ *  placements, face art, or a Back Card). */
+export function isCardDualFaced(card: CardRow, transformIds: ReadonlySet<number>): boolean {
+  return (
+    transformIds.has(card.id) ||
+    (card.face_art ?? []).some((fa) => fa.total_faces > 1) ||
+    (card.back_mode === "card" && card.back_card != null)
+  );
+}
+
+const SORT_KEYS: Record<Exclude<SortPrimary, "Manual" | "Dual Faced">, (c: CardRow) => SortKey> = {
   Name: (c) => c.name.toLowerCase(),
   Type: (c) => mainType(c.type_line),
   "Mana Value": (c) => c.mana_value,
@@ -98,6 +108,7 @@ export function sortCards(
   cards: CardRow[],
   sort: CardSort,
   placements: readonly CardPlacement[] = [],
+  dualFacedIds?: ReadonlySet<number>,
 ): CardRow[] {
   // A value from before the rename (Rust migrates both on open).
   const stored = sort.sort_primary as string;
@@ -108,7 +119,16 @@ export function sortCards(
     const at = (c: CardRow) => first.get(c.id) ?? Number.MAX_SAFE_INTEGER;
     return [...cards].sort((a, b) => at(a) - at(b));
   }
-  const key = SORT_KEYS[primary] ?? SORT_KEYS.Name;
+  let key: (c: CardRow) => SortKey;
+  if (primary === "Dual Faced") {
+    const transformIds = new Set<number>(dualFacedIds);
+    for (const p of placements) {
+      if (p.face === 1) transformIds.add(p.card_id);
+    }
+    key = (c) => (isCardDualFaced(c, transformIds) ? 0 : 1);
+  } else {
+    key = SORT_KEYS[primary] ?? SORT_KEYS.Name;
+  }
   const direction = sort.sort_descending ? -1 : 1;
   return [...cards].sort(
     (a, b) =>
@@ -150,6 +170,7 @@ export function deckCopies(
   sort: CardSort,
   placements: readonly CardPlacement[],
   transformCards: ReadonlySet<number> = new Set(),
+  dualFacedIds?: ReadonlySet<number>,
 ): DeckCopy[] {
   const byCard = new Map<string, CardPlacement[]>();
   for (const p of placements) {
@@ -169,7 +190,9 @@ export function deckCopies(
   };
   const faces = (card: CardRow): (0 | 1)[] => (transformCards.has(card.id) ? [0, 1] : [0]);
   if (sort.sort_primary !== "Manual") {
-    return sortCards(cards, sort).flatMap((card) => faces(card).flatMap((f) => copiesOf(card, f)));
+    return sortCards(cards, sort, placements, dualFacedIds).flatMap((card) =>
+      faces(card).flatMap((f) => copiesOf(card, f)),
+    );
   }
   const cardById = new Map(cards.map((c) => [c.id, c]));
   const taken = new Map<string, number>();
@@ -308,4 +331,22 @@ export function cardToEntry(card: CardRow): DeckEntryIn {
         }
       : {}),
   };
+}
+
+/** Format a card list as plain-text lines matching Moxfield / Archidekt:
+ *  `qty Name (SET) collector`. Custom image cards lack set/collector and
+ *  are emitted as `qty Name`. */
+export function formatDecklistText(cards: readonly CardRow[]): string {
+  return cards
+    .map((card) => {
+      const qty = copiesWanted(card);
+      if (card.set_code && card.collector_number) {
+        return `${qty} ${card.name} (${card.set_code.toUpperCase()}) ${card.collector_number}`;
+      }
+      if (card.set_code) {
+        return `${qty} ${card.name} (${card.set_code.toUpperCase()})`;
+      }
+      return `${qty} ${card.name}`;
+    })
+    .join("\n");
 }

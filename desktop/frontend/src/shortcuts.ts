@@ -48,6 +48,38 @@ export function altLabel(key: string): string {
   return IS_MAC ? `⌥${key}` : `Alt+${key}`;
 }
 
+/** Step direction (+1 down, -1 up, 0 none) for keyboard list navigation.
+ *  Supports plain ArrowUp/ArrowDown on all platforms plus Vim motions:
+ *  ⌃J/⌃K on macOS (avoiding ⌥J/K dead-key character entry) and Alt+J/Alt+K
+ *  on Windows/Linux (avoiding Ctrl+K which opens the command palette). */
+export function listNavigationStep(e: {
+  key: string;
+  code?: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+}): -1 | 0 | 1 {
+  if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (e.key === "ArrowDown") return 1;
+    if (e.key === "ArrowUp") return -1;
+    return 0;
+  }
+  const vimMod = IS_MAC
+    ? e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
+    : e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+  if (!vimMod) return 0;
+  const key = e.code || e.key.toLowerCase();
+  if (key === "KeyJ" || key === "j") return 1;
+  if (key === "KeyK" || key === "k") return -1;
+  return 0;
+}
+
+/** Platform-appropriate label for the Vim list-navigation shortcut. */
+export function vimListNavLabel(): string {
+  return IS_MAC ? "⌃J/K" : "Alt+J/K";
+}
+
 /** The Grid's zoom keys (GridZoomDock.tsx), written as each OS writes
  *  them: "Ctrl++" reads as a typo. */
 export const ZOOM_KEYS_LABEL = IS_MAC ? "⌘+ and ⌘−" : "Ctrl+Plus and Ctrl+Minus";

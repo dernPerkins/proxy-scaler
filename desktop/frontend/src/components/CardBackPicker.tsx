@@ -16,7 +16,7 @@
 // A Back Card (docs/adr/0011) is one face of a different card — usually a
 // token — chosen through "Choose a Card…", which swaps the tiles for a
 // card search. It keeps its own identity; the front stays the card.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { generationApi } from "../api/generation";
@@ -32,6 +32,7 @@ import { SearchStatus, TokensOnlySwitch, useCardSearch } from "./AddCards";
 import { ACCEPTED_IMAGE_TYPES, MAX_UPLOAD_MB, readPickedImage } from "../imageUpload";
 import FullImageDialog from "./FullImageDialog";
 import { MagnifierIcon } from "./ImageViewer";
+import { listNavigationStep } from "../shortcuts";
 import ModalOverlay from "./ModalOverlay";
 
 /* Inline, currentColor, one place each — same reasoning as BacksPage's
@@ -653,11 +654,24 @@ function BackCardSearch({
   const [query, setQuery] = useState("");
   const [tokensOnly, setTokensOnly] = useState(false);
   const [active, setActive] = useState(0);
+  const [navTick, setNavTick] = useState(0);
   // A double-faced pick waiting on which of its faces to print.
   const [faceOf, setFaceOf] = useState<CardVariant | null>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
   const search = useCardSearch(query, null, 12, tokensOnly);
   const hits = search.hits.filter((hit) => hit.default != null);
   const activeIndex = Math.min(active, Math.max(0, hits.length - 1));
+
+  useEffect(() => {
+    if (resultsRef.current) resultsRef.current.scrollTop = 0;
+  }, [search.hits]);
+
+  useLayoutEffect(() => {
+    if (navTick <= 0 || faceOf != null) return;
+    resultsRef.current
+      ?.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, navTick, faceOf]);
 
   const thumb = (v: CardVariant, face = 0) =>
     origin ? generationApi.cardThumbUrl(v.scryfall_id, face, origin, v.image_version) : null;
@@ -685,12 +699,15 @@ function BackCardSearch({
             setFaceOf(null);
           }}
           onKeyDown={(e) => {
-            if (e.key === "ArrowDown") {
+            const step = listNavigationStep(e.nativeEvent);
+            if (step > 0) {
               e.preventDefault();
               setActive(Math.min(activeIndex + 1, hits.length - 1));
-            } else if (e.key === "ArrowUp") {
+              setNavTick((t) => t + 1);
+            } else if (step < 0) {
               e.preventDefault();
               setActive(Math.max(activeIndex - 1, 0));
+              setNavTick((t) => t + 1);
             } else if (e.key === "Enter") {
               e.preventDefault();
               const hit = hits[activeIndex];
@@ -733,7 +750,7 @@ function BackCardSearch({
           </div>
         </div>
       ) : (
-        <div className={`card-back-results${tokensOnly ? " tokens-only" : ""}`} role="listbox">
+        <div ref={resultsRef} className={`card-back-results${tokensOnly ? " tokens-only" : ""}`} role="listbox">
           {hits.map((hit, i) => {
             const v = hit.default as CardVariant;
             const src = thumb(v);
@@ -742,6 +759,7 @@ function BackCardSearch({
                 key={hit.oracle_id}
                 type="button"
                 role="option"
+                data-index={i}
                 aria-selected={i === activeIndex}
                 className={`add-cards-option add-cards-result${i === activeIndex ? " active" : ""}`}
                 onMouseMove={() => setActive(i)}

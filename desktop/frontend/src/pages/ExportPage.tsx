@@ -7,9 +7,11 @@ import { generationApi, ApiError } from "../api/generation";
 import { DPI_OPTIONS } from "../constants";
 import { useConnection } from "../connection";
 import {
+  EXPORT_CARD_NAMES_MIN_SERVER_VERSION,
   EXPORT_OPTIONS_MIN_SERVER_VERSION,
   EXPORT_ZIP_MIN_SERVER_VERSION,
   PER_CARD_BACKS_MIN_SERVER_VERSION,
+  serverSupportsExportCardNames,
   serverSupportsExportOptions,
   serverSupportsOriginals,
   serverSupportsPerCardBacks,
@@ -70,7 +72,9 @@ export default function ExportPage() {
   // older server would ship unbled PNGs whatever the controls say, so
   // they're disabled and the request sends the inert defaults.
   const optionsSupported = serverSupportsExportOptions(serverVersion);
+  const cardNamesSupported = serverSupportsExportCardNames(serverVersion);
   const withBleed = settings.export_with_bleed && optionsSupported;
+  const useCardNames = settings.export_use_card_names && cardNamesSupported;
   const imageFormat: ExportImageFormat = optionsSupported ? settings.export_image_format : "png";
 
   // The project's Selected Back, resolved out of the app-global library —
@@ -137,6 +141,7 @@ export default function ExportPage() {
       // controls are disabled against them so the settings can't lie.
       reverse_fill: settings.export_reverse_fill,
       back_faces_as_reverse: settings.export_back_faces_as_reverse,
+      use_card_names: useCardNames,
     };
   }
 
@@ -155,6 +160,7 @@ export default function ExportPage() {
       imageFormat,
       withBleed,
       settings.export_bleed_mm,
+      useCardNames,
       // These two DO change the counts: pairing halves the vendor
       // format's slots, and the fill decides which backs are blank.
       settings.export_reverse_fill,
@@ -497,6 +503,25 @@ export default function ExportPage() {
                 />
               </label>
             )}
+
+            <label
+              className="check"
+              title={
+                !cardNamesSupported && !serverUnavailable
+                  ? `Card-name filenames need a generation server v${EXPORT_CARD_NAMES_MIN_SERVER_VERSION} or newer — update it.`
+                  : "Name files inside the ZIP after each card (TCGPlaytest ZIPs keep a leading number so fronts and backs stay paired)."
+              }
+            >
+              <input
+                type="checkbox"
+                disabled={!cardNamesSupported && !serverUnavailable}
+                checked={useCardNames}
+                onChange={(e) =>
+                  setSettings((s) => ({ ...s, export_use_card_names: e.target.checked }))
+                }
+              />
+              Use card names for filenames
+            </label>
           </div>
 
           {/* A tooltip on a disabled control isn't discoverable — nothing
@@ -592,6 +617,8 @@ export default function ExportPage() {
               {withBleed
                 ? `, with a ${settings.export_bleed_mm} mm bleed on each side${bledSizeNote}.`
                 : "."}
+              {useCardNames &&
+                " Files are named after each card (TCGPlaytest keeps a leading number for pairing)."}
             </p>
             {previewQuery.data.missing.length > 0 && (
               <>

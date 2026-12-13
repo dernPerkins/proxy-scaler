@@ -126,6 +126,7 @@ export interface BackImageRef {
   hash: string;
   includes_bleed: boolean;
   bleed_mm: number | null;
+  label?: string;
 }
 
 export interface ResolvedFace {
@@ -656,7 +657,15 @@ export interface RectMm {
  *  the per-copy order dragged into the Grid view (docs/adr/0009), which
  *  is decklist insert order until something is dragged. Every other sort
  *  also runs descending (ProjectSettings.sort_descending). */
-export type SortPrimary = "Manual" | "Name" | "Type" | "Mana Value" | "Color" | "Rarity" | "Set";
+export type SortPrimary =
+  | "Manual"
+  | "Name"
+  | "Type"
+  | "Mana Value"
+  | "Color"
+  | "Rarity"
+  | "Set"
+  | "Dual Faced";
 
 // Mirrors PdfJobOut/PdfJobStatusOut. A render job exists because building
 // a sheet costs ~0.7s per unique card image, so the client needs something
@@ -868,6 +877,9 @@ export interface ExportZipRequest {
    *  back image. */
   reverse_fill?: ReverseFill;
   back_faces_as_reverse?: boolean;
+  /** Name archive entries after each card / back label instead of bare
+   *  001/002 numbers (TCGPlaytest keeps a leading number for pairing). */
+  use_card_names?: boolean;
 }
 
 /** The export job routes reuse the PDF job shapes — same registry

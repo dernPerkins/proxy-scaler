@@ -128,6 +128,7 @@ export interface ProjectSettings {
   export_image_format: ExportImageFormat;
   export_with_bleed: boolean;
   export_bleed_mm: number;
+  export_use_card_names: boolean;
   // The ZIP export's own back rules — the PDF tab's reverse_fill and
   // back_faces_as_reverse, kept separate so a vendor ZIP and a home print
   // can differ and each tab's presets carry its own.

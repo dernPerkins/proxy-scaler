@@ -50,6 +50,7 @@ CPU.
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import threading
 import zipfile
@@ -65,6 +66,7 @@ from starlette.background import BackgroundTask
 from proxy_scaler import db, pdf_jobs
 from proxy_scaler.api.deps import get_db_path
 from proxy_scaler.api.routers.pdf import (
+    _UNSAFE_IN_FILE_NAME,
     _default_pdf_basename,
     _slugify,
     _to_deck_entry,
@@ -419,6 +421,28 @@ def _encode(image: Image.Image, image_format: ExportImageFormatIn, dest: Path) -
         image.save(dest, format="PNG", compress_level=_PNG_COMPRESS_LEVEL)
 
 
+def _card_file_stem(name: str, fallback: str = "card") -> str:
+    """Clean a card or back name for use inside a ZIP archive path."""
+    cleaned = re.sub(r"\s*//\s*", " - ", name)
+    cleaned = _UNSAFE_IN_FILE_NAME.sub("_", cleaned).strip().rstrip(". ")
+    return cleaned or fallback
+
+
+def _unique_stem(base: str, seen: dict[str, int]) -> str:
+    """Ensure archive entry stems are case-insensitively unique within a folder."""
+    key = base.casefold()
+    if key not in seen:
+        seen[key] = 1
+        return base
+    n = seen[key] + 1
+    while f"{base} ({n})".casefold() in seen:
+        n += 1
+    seen[key] = n
+    candidate = f"{base} ({n})"
+    seen[candidate.casefold()] = 1
+    return candidate
+
+
 def _write_zip(
     prepared: PreparedExport,
     *,
@@ -497,18 +521,49 @@ def _write_zip(
                     progress()
                 return blank_file, rendered_suffix
 
+            seen_fronts: dict[str, int] = {}
+            seen_backs: dict[str, int] = {}
+            use_names = body.use_card_names
+
             for i, slot in enumerate(slots, start=1):
                 path, suffix = entry(slot.front.out_path, slot.front)
-                archive.write(path, f"{deck}/FRONT/{i:0{width}d}{suffix}")
+                if use_names:
+                    raw = slot.front.face_name or slot.front.card_name
+                    if prepared.paired:
+                        stem = f"{i:0{width}d} - {_card_file_stem(raw, 'card')}"
+                    else:
+                        stem = _unique_stem(_card_file_stem(raw, f"{i:0{width}d}"), seen_fronts)
+                else:
+                    stem = f"{i:0{width}d}"
+                archive.write(path, f"{deck}/FRONT/{stem}{suffix}")
             if prepared.paired:
                 for i, slot in enumerate(slots, start=1):
                     source, face, back = prepared.paired_reverse(slot)
                     path, suffix = blank_entry() if source is None else entry(source, face, back)
-                    archive.write(path, f"{deck}/BACK/{i:0{width}d}{suffix}")
+                    if use_names:
+                        if source is None:
+                            back_stem = "Blank"
+                        elif face is not None:
+                            back_stem = _card_file_stem(face.face_name or face.card_name, "Back")
+                        else:
+                            back_stem = _card_file_stem(back.label if back is not None else "", "Back")
+                        stem = f"{i:0{width}d} - {back_stem}"
+                    else:
+                        stem = f"{i:0{width}d}"
+                    archive.write(path, f"{deck}/BACK/{stem}{suffix}")
             else:
                 for i, (source, face, back) in enumerate(prepared.default_backs, start=1):
                     path, suffix = entry(source, face, back)
-                    archive.write(path, f"{deck}/BACK/{i:0{width}d}{suffix}")
+                    if use_names:
+                        raw = (
+                            (face.face_name or face.card_name)
+                            if face is not None
+                            else (back.label if back is not None else "")
+                        )
+                        stem = _unique_stem(_card_file_stem(raw, "Back"), seen_backs)
+                    else:
+                        stem = f"{i:0{width}d}"
+                    archive.write(path, f"{deck}/BACK/{stem}{suffix}")
         tmp.close()
     except BaseException:
         tmp.close()
