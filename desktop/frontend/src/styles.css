@@ -1485,6 +1485,23 @@ html.notch-full-screen .tabs a {
 .deck-pages.is-dragging .deck-page {
   overflow: visible;
 }
+/* A dragged Selection: the tiles slide to the slots they would take, by a
+   `transform` written from DeckGrid (moveBlock). Short, so the block keeps
+   up with the pointer. !important: dnd-kit puts a transition of its own
+   on a tile's style while a drag is on. When the drag ends the slides come
+   off at once (.is-settling): the tiles are already drawn in their new
+   slots. */
+.deck-pages.is-group-drag .deck-cell {
+  transition: transform 0.12s cubic-bezier(0.2, 0.8, 0.2, 1) !important;
+}
+.deck-pages.is-settling .deck-cell {
+  transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .deck-pages.is-group-drag .deck-cell {
+    transition: none !important;
+  }
+}
 .deck-page-head {
   margin: 0 0 8px;
   font-size: 11.5px;
