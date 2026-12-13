@@ -695,19 +695,28 @@ button:disabled {
    base button: they are the whole point of the page, and the vendor one
    has to leave the TCGPlaytest wordmark room to be recognizable. */
 .export-btn {
-  padding: 10px 20px;
-  font-size: 16px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 9px 18px;
+  line-height: 1.2;
 }
-/* The vendor button carries the wordmark inside the label, so it needs
-   to be a flex row and cap the image to the text line — the asset
-   itself is a full-size logo. */
-.export-vendor-btn {
+.export-btn-title {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 7px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.export-btn-sub {
+  font-size: 11.5px;
+  font-weight: 450;
+  opacity: 0.78;
 }
 .export-vendor-btn img {
-  height: 22px;
+  height: 20px;
   display: block;
 }
 /* A button plus the note explaining why it's disabled. The note is
@@ -931,6 +940,7 @@ button:disabled {
   color: var(--text-muted);
   cursor: pointer;
   text-align: center;
+  white-space: normal;
   transition:
     border-color 120ms ease,
     background 120ms ease;

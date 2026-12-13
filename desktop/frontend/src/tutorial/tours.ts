@@ -522,7 +522,7 @@ export const TOURS: Record<TourId, Tour> = {
       {
         target: "export-buttons",
         title: "Export",
-        body: "A plain ZIP of your images, or a ready-to-upload ZIP for TCGPlaytest (that one needs a back for every card — the one from the Backs tab, a card's own, or blank).",
+        body: "Export Unique Images packs one file per unique art, while Export Full Deck (TCGPlaytest) packs every card's front and back ready to upload (that one needs a back for every card — the one from the Backs tab, a card's own, or blank).",
         placement: "top",
       },
     ],

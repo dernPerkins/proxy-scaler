@@ -571,7 +571,7 @@ export default function ExportPage() {
         ) : previewQuery.data ? (
           <div className="panel" style={{ padding: 14, marginTop: 10 }}>
             <p>
-              <strong>Export ZIP</strong> packs <strong>{previewQuery.data.fronts}</strong>{" "}
+              <strong>Export Unique Images</strong> packs <strong>{previewQuery.data.fronts}</strong>{" "}
               unique card image{previewQuery.data.fronts === 1 ? "" : "s"} into{" "}
               <code>FRONT/</code>
               {selectedBack || cardBacks.ownBacks.length > 0 ? (
@@ -587,7 +587,7 @@ export default function ExportPage() {
               .
             </p>
             <p style={{ marginTop: 6 }}>
-              <strong>Export TCGPlaytest ZIP</strong> packs{" "}
+              <strong>Export Full Deck (TCGPlaytest)</strong> packs{" "}
               <strong>{previewQuery.data.paired_fronts}</strong> front/back pair
               {previewQuery.data.paired_fronts === 1 ? "" : "s"} — one per physical card,
               quantities included — with{" "}
@@ -683,7 +683,10 @@ export default function ExportPage() {
             disabled={exportBlocked}
             title={blockedTitle}
           >
-            {downloading ? "Exporting…" : "Export ZIP"}
+            <span className="export-btn-title">
+              {downloading ? "Exporting…" : "Export Unique Images"}
+            </span>
+            <span className="export-btn-sub">1 file per unique art (ZIP)</span>
           </button>
           {/* Button plus its disabled-reason note. The tooltip alone
               isn't discoverable — nothing invites hovering a disabled
@@ -705,9 +708,16 @@ export default function ExportPage() {
                     : undefined)
               }
             >
-              {downloading ? "Exporting…" : "Export"}
-              <img src={tcgplaytestLogo} alt="TCGPlaytest" />
-              {downloading ? "" : "ZIP"}
+              <span className="export-btn-title">
+                {downloading ? (
+                  "Exporting…"
+                ) : (
+                  <>
+                    Export Full Deck · <img src={tcgplaytestLogo} alt="TCGPlaytest" />
+                  </>
+                )}
+              </span>
+              <span className="export-btn-sub">Every card&apos;s front &amp; back (ZIP)</span>
             </button>
             {!exportBlocked && tcgNeedsBack && (
               <p className="hint export-btn-note">
