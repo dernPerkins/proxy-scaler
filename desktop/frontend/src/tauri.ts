@@ -99,11 +99,13 @@ export async function invokePickSavePath(suggestedName: string): Promise<string 
 
 // Native "choose a folder" dialog, for an export that is several files
 // (the Print tab's page images). Returns null if the user canceled.
-export async function invokePickFolder(): Promise<string | null> {
+export async function invokePickFolder(initialDir?: string | null): Promise<string | null> {
   if (!window.__TAURI__) {
     throw new Error("Not running inside Tauri");
   }
-  return window.__TAURI__.core.invoke<string | null>("pick_folder");
+  return window.__TAURI__.core.invoke<string | null>("pick_folder", {
+    initialDir: initialDir ?? null,
+  });
 }
 
 /** Which of `names` already exist in `folder` (see main.rs::existing_files)

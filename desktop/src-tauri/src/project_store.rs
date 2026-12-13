@@ -3188,6 +3188,45 @@ pub fn set_deck_view_mode(app: AppHandle, mode: String) -> Result<(), String> {
     write_deck_view_mode(&conn, &mode)
 }
 
+// --- The Print tab's save folder ------------------------------------------
+//
+// Where PrintSaveDialog saves PDFs, page images, and page ZIPs: remembered
+// app-wide across restarts so users saving to a common output folder don't
+// have to re-pick it every session.
+
+const PRINT_SAVE_FOLDER_KEY: &str = "print_save_folder";
+
+fn read_print_save_folder(conn: &Connection) -> Result<Option<String>, String> {
+    let Some(raw) = read_app_setting(conn, PRINT_SAVE_FOLDER_KEY)? else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !std::path::Path::new(trimmed).is_dir() {
+        return Ok(None);
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn write_print_save_folder(conn: &Connection, folder: &str) -> Result<(), String> {
+    let trimmed = folder.trim();
+    if trimmed.is_empty() || !std::path::Path::new(trimmed).is_absolute() {
+        return Err("Folder must be an absolute path".into());
+    }
+    write_app_setting(conn, PRINT_SAVE_FOLDER_KEY, trimmed)
+}
+
+#[tauri::command]
+pub fn get_print_save_folder(app: AppHandle) -> Result<Option<String>, String> {
+    let conn = open_db(&app)?;
+    read_print_save_folder(&conn)
+}
+
+#[tauri::command]
+pub fn set_print_save_folder(app: AppHandle, folder: String) -> Result<(), String> {
+    let conn = open_db(&app)?;
+    write_print_save_folder(&conn, &folder)
+}
+
 // --- The Decklist's hideable panels ---------------------------------------
 //
 // Cmd/Ctrl+B hides the Decklist's sidebar column and Cmd/Ctrl+I its Add
@@ -6174,6 +6213,24 @@ mod tests {
         assert_eq!(settings.dpi_targets, vec![1200]);
         assert_eq!(settings.bleed_mm, 1.0);
         assert!(settings.hide_card_guides_back);
+    }
+
+    #[test]
+    fn print_save_folder_roundtrips_and_ignores_missing_directories() {
+        let conn = test_conn();
+        assert_eq!(read_print_save_folder(&conn).expect("default"), None);
+
+        let dir = std::env::temp_dir().join(format!("print-save-folder-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let dir_str = dir.to_string_lossy().into_owned();
+        write_print_save_folder(&conn, &dir_str).expect("write");
+        assert_eq!(read_print_save_folder(&conn).expect("read"), Some(dir_str));
+
+        std::fs::remove_dir_all(&dir).expect("rmdir");
+        assert_eq!(read_print_save_folder(&conn).expect("missing"), None);
+
+        assert!(write_print_save_folder(&conn, "").is_err());
+        assert!(write_print_save_folder(&conn, "relative/path").is_err());
     }
 
     /// Runs the migration on a copy of a real projects.db, which it changes:

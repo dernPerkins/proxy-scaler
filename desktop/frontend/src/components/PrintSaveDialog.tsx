@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
-import { invokeExistingFiles, invokePickFolder } from "../tauri";
+import { projectApi } from "../api/project";
+import { invokeExistingFiles, invokePickFolder, isTauri } from "../tauri";
 import ModalOverlay from "./ModalOverlay";
 
 export interface PrintSaveChoice {
@@ -28,12 +29,11 @@ export interface PrintSaveDialogProps {
   onCancel: () => void;
 }
 
-// The folder last chosen and each project's file name, offered again next
-// time — whichever output asks. That is the point of one dialog for all
-// of them: a PDF, then the same sheet as PNGs, lands beside it under the
-// same name without choosing either again. For the session only: the app
-// keeps nothing in the webview's storage, and these are not worth a
-// setting.
+// The folder last chosen (backed by SQLite app_settings across restarts,
+// with `lastFolder` as an instant in-session cache) and each project's
+// file name for the session — whichever output asks. That is the point of
+// one dialog for all of them: a PDF, then the same sheet as PNGs, lands
+// beside it under the same name without choosing either again.
 let lastFolder: string | null = null;
 const lastFileNames = new Map<string, string>();
 
@@ -64,6 +64,22 @@ export default function PrintSaveDialog({
   // null while unknown (no folder, no names yet, or the check in flight).
   const [existing, setExisting] = useState<string[] | null>(null);
   const [choosing, setChoosing] = useState(false);
+
+  useEffect(() => {
+    if (lastFolder != null || !isTauri()) return;
+    let stale = false;
+    projectApi
+      .getPrintSaveFolder()
+      .then((saved) => {
+        if (stale || saved == null) return;
+        lastFolder = saved;
+        setFolder((current) => current ?? saved);
+      })
+      .catch(() => {});
+    return () => {
+      stale = true;
+    };
+  }, []);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -120,12 +136,15 @@ export default function PrintSaveDialog({
   async function chooseFolder() {
     setChoosing(true);
     try {
-      const picked = await invokePickFolder();
+      const picked = await invokePickFolder(folder);
       if (picked != null) {
         setFolder(picked);
         // Remembered as soon as it is chosen, not only on Save: cancelling
         // to change a setting and coming back shouldn't cost the folder.
         lastFolder = picked;
+        if (isTauri()) {
+          void projectApi.setPrintSaveFolder(picked).catch(() => {});
+        }
       }
     } finally {
       setChoosing(false);

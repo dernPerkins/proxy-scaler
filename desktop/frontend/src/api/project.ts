@@ -562,6 +562,11 @@ export const projectApi = {
   setDeckViewMode: (mode: DeckViewMode) =>
     invokeCommand<void>("set_deck_view_mode", { mode }),
 
+  // The Print tab's chosen save folder, remembered app-wide across restarts.
+  getPrintSaveFolder: () => invokeCommand<string | null>("get_print_save_folder"),
+  setPrintSaveFolder: (folder: string) =>
+    invokeCommand<void>("set_print_save_folder", { folder }),
+
   // Which of the Decklist's panels Cmd/Ctrl+B (sidebar) and +I (Add Cards)
   // have hidden — an app preference like the view mode. Both shown until set.
   getDecklistPanels: () => invokeCommand<DecklistPanels>("get_decklist_panels"),

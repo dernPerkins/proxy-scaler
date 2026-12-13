@@ -464,11 +464,19 @@ async fn pick_save_path(app: AppHandle, suggested_name: String) -> Result<Option
 /// then writes into it one download_to_path at a time. On the blocking
 /// pool for the same reason as pick_save_path.
 #[tauri::command]
-async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
-    let chosen =
-        tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
-            .await
-            .map_err(|e| e.to_string())?;
+async fn pick_folder(app: AppHandle, initial_dir: Option<String>) -> Result<Option<String>, String> {
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = app.dialog().file();
+        if let Some(dir) = initial_dir.as_deref() {
+            let path = std::path::Path::new(dir);
+            if path.is_dir() {
+                dialog = dialog.set_directory(path);
+            }
+        }
+        dialog.blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     let Some(folder) = chosen else {
         return Ok(None);
     };
@@ -1057,6 +1065,8 @@ fn main() {
             set_add_cards_mode,
             get_deck_view_mode,
             set_deck_view_mode,
+            project_store::get_print_save_folder,
+            project_store::set_print_save_folder,
             get_decklist_panels,
             set_decklist_panel_hidden,
             get_import_defaults,
