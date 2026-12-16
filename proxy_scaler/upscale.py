@@ -174,6 +174,58 @@ class UpscaleModel(str, Enum):
         # Every current model is x4-only.
         return (4,)
 
+    @property
+    def is_imported(self) -> bool:
+        return False
+
+
+IMPORTED_MODEL_GROUP = "Imported Models"
+
+
+@dataclass(frozen=True)
+class ImportedModelRef:
+    """Resolved reference to a user-imported PyTorch upscale model.
+
+    Mirrors UpscaleModel's interface (value, backend, group, label,
+    short_label, speed, supported_scales, is_imported) so pipeline,
+    cache, and Upscaler handle built-in and imported models uniformly.
+    """
+
+    value: str
+    label: str
+    short_label: str
+    architecture: str
+    scale: int
+    filename: str
+
+    @property
+    def backend(self) -> Backend:
+        return Backend.TORCH
+
+    @property
+    def group(self) -> str:
+        return IMPORTED_MODEL_GROUP
+
+    @property
+    def speed(self) -> str:
+        return f"{self.scale}× · {self.architecture}"
+
+    @property
+    def supported_scales(self) -> tuple[int, ...]:
+        return (self.scale,)
+
+    @property
+    def is_imported(self) -> bool:
+        return True
+
+    def weights_path(self, weights_dir: Path | str) -> Path:
+        from . import imported_models
+
+        return imported_models.weights_path_for(self.value, self.filename, weights_dir)
+
+
+ModelRef = UpscaleModel | ImportedModelRef
+
 
 # Transformer/attention-heavy architectures that can OOM a ~12GB GPU on a
 # full-image forward pass — the lighter CNN-based models don't need tiling.
@@ -189,17 +241,21 @@ HEAVY_MODELS = frozenset(
 DEFAULT_TILE_SIZE = 384
 
 
-def effective_tile_size(model: UpscaleModel, tile_size_setting: int) -> int:
+def effective_tile_size(model: ModelRef, tile_size_setting: int) -> int:
     """0 (not manually set) auto-falls-back to DEFAULT_TILE_SIZE for heavy
-    models only, leaving already-working lighter models untouched. An
-    explicit non-zero setting always wins, regardless of model.
+    and imported models, leaving already-working lighter built-in models
+    untouched. An explicit non-zero setting always wins, regardless of model.
 
     ncnn models are never in HEAVY_MODELS: the torch VRAM ladder can't see
     a Vulkan device, so their 0 is resolved by NcnnUpscaler itself from
     NCNN_TILE_PRESETS (the medium preset), never an untiled pass."""
     if tile_size_setting > 0:
         return tile_size_setting
-    return DEFAULT_TILE_SIZE if model in HEAVY_MODELS else 0
+    return (
+        DEFAULT_TILE_SIZE
+        if (model in HEAVY_MODELS or getattr(model, "is_imported", False))
+        else 0
+    )
 
 
 NCNN_MODELS = frozenset(m for m in UpscaleModel if m.backend is Backend.NCNN)
@@ -277,7 +333,7 @@ def onnx_input_shape(tile: int) -> tuple[int, int]:
     return _ONNX_INPUT_SHAPES[tile]
 
 
-def tile_presets_for(model: UpscaleModel) -> tuple[TilePreset, ...]:
+def tile_presets_for(model: ModelRef) -> tuple[TilePreset, ...]:
     """The tiers a model's dropdown offers, per backend."""
     return {
         Backend.TORCH: TORCH_TILE_PRESETS,
@@ -286,7 +342,7 @@ def tile_presets_for(model: UpscaleModel) -> tuple[TilePreset, ...]:
     }[model.backend]
 
 
-def default_tile_preset(model: UpscaleModel) -> TilePreset | None:
+def default_tile_preset(model: ModelRef) -> TilePreset | None:
     key = {
         Backend.TORCH: TORCH_DEFAULT_PRESET,
         Backend.NCNN: NCNN_DEFAULT_PRESET,
@@ -438,12 +494,32 @@ _WEIGHTS: dict[tuple[UpscaleModel, int], _WeightSpec] = {
 }
 
 
-def parse_model(value: str | UpscaleModel) -> UpscaleModel:
-    if isinstance(value, UpscaleModel):
+def parse_model(
+    value: str | ModelRef, *, db_path: Path | str | None = None
+) -> ModelRef:
+    if isinstance(value, (UpscaleModel, ImportedModelRef)):
         return value
+    raw = (value or "").lower().strip()
     try:
-        return UpscaleModel(value.lower().strip())
+        return UpscaleModel(raw)
     except ValueError as exc:
+        from . import db, imported_models
+
+        if imported_models.is_imported_model_id(raw):
+            resolved_db = db_path or os.environ.get("PROXY_SCALER_DB_PATH") or None
+            row = db.get_imported_model(raw, db_path=resolved_db)
+            if row is not None:
+                return ImportedModelRef(
+                    value=row.id,
+                    label=row.name,
+                    short_label=row.short_label,
+                    architecture=row.architecture,
+                    scale=row.scale,
+                    filename=row.filename,
+                )
+            raise ValueError(
+                f"Imported model {raw!r} was not found on this server — pick another model."
+            ) from exc
         choices = ", ".join(m.value for m in UpscaleModel)
         raise ValueError(f"Unknown model {value!r}. Choose one of: {choices}") from exc
 
@@ -1357,7 +1433,7 @@ def _record_observed_headroom(reserved: int, allocated: int) -> None:
     _OBSERVED_HEADROOM = max(_VRAM_HEADROOM_DEFAULT, reserved / allocated * 1.15)
 
 
-def _cache_key(model_id: UpscaleModel, scale: int, weights_dir: Path) -> tuple:
+def _cache_key(model_id: ModelRef, scale: int, weights_dir: Path) -> tuple:
     return (model_id, scale, str(Path(weights_dir).resolve()))
 
 
@@ -1420,7 +1496,7 @@ def backend_available(backend: Backend) -> bool:
     return True
 
 
-def model_available(model: UpscaleModel) -> bool:
+def model_available(model: ModelRef) -> bool:
     return backend_available(model.backend)
 
 
@@ -1430,7 +1506,7 @@ class Upscaler:
 
     def __init__(
         self,
-        model: UpscaleModel | str = UpscaleModel.ULTRASHARP_V2,
+        model: ModelRef | str = UpscaleModel.ULTRASHARP_V2,
         scale: int = 4,
         weights_dir: Path | str = "weights",
         tile: int = 0,
@@ -1438,8 +1514,9 @@ class Upscaler:
         timings: object | None = None,
         tile_auto: bool = False,
         on_cpu_fallback: object | None = None,
+        db_path: Path | str | None = None,
     ) -> None:
-        self.model_id = parse_model(model)
+        self.model_id = parse_model(model, db_path=db_path)
         if self.model_id.backend is not Backend.TORCH:
             raise TypeError(
                 f"{self.model_id.value} runs on the {self.model_id.backend.value} "
@@ -1710,7 +1787,14 @@ class Upscaler:
 
         device = resolve_device()
         started = time.monotonic()
-        weights = ensure_weights(self.model_id, self.scale, self.weights_dir)
+        if isinstance(self.model_id, ImportedModelRef):
+            weights = self.model_id.weights_path(self.weights_dir)
+            if not weights.is_file():
+                raise FileNotFoundError(
+                    f"Imported model weights missing at {weights}"
+                )
+        else:
+            weights = ensure_weights(self.model_id, self.scale, self.weights_dir)
         descriptor = ModelLoader().load_from_file(str(weights))
         log.debug(
             "loaded %s x%s weights from %s in %.2fs",
@@ -2235,15 +2319,21 @@ def cache_path(
     scryfall_id: str | None,
     face_index: int | None,
     scale: int,
-    model: UpscaleModel | str,
+    model: ModelRef | str,
     *,
     custom_hash: str | None = None,
     back_hash: str | None = None,
 ) -> Path:
-    model_id = parse_model(model)
+    if isinstance(model, str):
+        from . import imported_models
+
+        raw = model.lower().strip()
+        model_value = raw if imported_models.is_imported_model_id(raw) else parse_model(model).value
+    else:
+        model_value = model.value
     face_part = "single" if face_index is None else f"face{face_index}"
     stem = cache_stem(scryfall_id, custom_hash, back_hash)
-    return cache_dir / f"{stem}_{face_part}_{model_id.value}_x{scale}.png"
+    return cache_dir / f"{stem}_{face_part}_{model_value}_x{scale}.png"
 
 
 def original_cache_path(

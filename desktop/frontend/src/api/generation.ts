@@ -29,6 +29,7 @@ import type {
   GenerateResult,
   GenPathsInfo,
   ImageOrigin,
+  ImportedModel,
   LibraryStatus,
   LibraryUpscaleRequest,
   ModelOption,
@@ -118,6 +119,47 @@ export const generationApi = {
     const models = await request<ModelOption[]>("/api/models");
     registerShortLabels(models);
     return models;
+  },
+
+  listImportedModels: () => request<ImportedModel[]>("/api/models/imported"),
+
+  importModel: async (
+    file: File,
+    opts?: { name?: string; shortLabel?: string; weightsDir?: string },
+  ): Promise<ImportedModel> => {
+    await waitForServerReady();
+    const search = new URLSearchParams({ filename: file.name });
+    if (opts?.name?.trim()) search.set("name", opts.name.trim());
+    if (opts?.shortLabel?.trim()) search.set("short_label", opts.shortLabel.trim());
+    if (opts?.weightsDir?.trim()) search.set("weights_dir", opts.weightsDir.trim());
+    const path = `/api/models/imported?${search}`;
+    let resp: Response;
+    try {
+      resp = await fetch(`${getApiBaseUrl()}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+      });
+    } catch (err) {
+      logToApp("error", `POST ${getApiBaseUrl()}${path} failed to connect: ${describeError(err)}`);
+      throw err;
+    }
+    if (!resp.ok) await throwApiError(resp, `POST ${path}`);
+    return (await resp.json()) as ImportedModel;
+  },
+
+  updateImportedModel: (modelId: string, patch: { name?: string; short_label?: string }) =>
+    request<ImportedModel>(`/api/models/imported/${encodeURIComponent(modelId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  deleteImportedModel: (modelId: string, weightsDir?: string) => {
+    const search = weightsDir ? `?${new URLSearchParams({ weights_dir: weightsDir })}` : "";
+    return request<{ deleted: boolean; id: string }>(
+      `/api/models/imported/${encodeURIComponent(modelId)}${search}`,
+      { method: "DELETE" },
+    );
   },
 
   // Whether the connected server has a real GPU — see connection.tsx's

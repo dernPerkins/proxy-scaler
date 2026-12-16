@@ -64,20 +64,23 @@ def _upscale_back(body: LibraryUpscaleIn) -> GenerateOut:
             "client syncs it on demand, so retry the upscale.",
         )
     notes: list[str] = []
-    queued, failed, task_ids = generation_service.enqueue_back_upscale(
-        content_hash,
-        label=body.label,
-        model=body.model,
-        dpi_targets=body.dpi_targets,
-        mode=body.mode,
-        tile_size=body.tile_size,
-        output_dir=Path(body.output_dir),
-        cache_dir=Path(body.cache_dir),
-        weights_dir=Path(body.weights_dir),
-        project_tag=LIBRARY_TAG,
-        on_note=notes.append,
-        db_path=get_db_path(),
-    )
+    try:
+        queued, failed, task_ids = generation_service.enqueue_back_upscale(
+            content_hash,
+            label=body.label,
+            model=body.model,
+            dpi_targets=body.dpi_targets,
+            mode=body.mode,
+            tile_size=body.tile_size,
+            output_dir=Path(body.output_dir),
+            cache_dir=Path(body.cache_dir),
+            weights_dir=Path(body.weights_dir),
+            project_tag=LIBRARY_TAG,
+            on_note=notes.append,
+            db_path=get_db_path(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return GenerateOut(queued=queued, failed=failed, task_ids=task_ids, notes=notes)
 
 
@@ -100,23 +103,26 @@ def upscale_library_image(body: LibraryUpscaleIn) -> GenerateOut:
         custom_hash=content_hash,
     )
     notes: list[str] = []
-    queued, failed, task_ids = generation_service.enqueue_decklist_entries(
-        [entry],
-        model=body.model,
-        dpi_targets=body.dpi_targets,
-        # Registry-first: a variant any project already made is adopted
-        # into the library tag rather than made again.
-        skip_existing=True,
-        tile_size=body.tile_size,
-        output_dir=Path(body.output_dir),
-        cache_dir=Path(body.cache_dir),
-        weights_dir=Path(body.weights_dir),
-        project_tag=LIBRARY_TAG,
-        on_note=notes.append,
-        db_path=get_db_path(),
-        card_db_path=get_card_db_path(),
-        custom_upscale=body.mode,
-    )
+    try:
+        queued, failed, task_ids = generation_service.enqueue_decklist_entries(
+            [entry],
+            model=body.model,
+            dpi_targets=body.dpi_targets,
+            # Registry-first: a variant any project already made is adopted
+            # into the library tag rather than made again.
+            skip_existing=True,
+            tile_size=body.tile_size,
+            output_dir=Path(body.output_dir),
+            cache_dir=Path(body.cache_dir),
+            weights_dir=Path(body.weights_dir),
+            project_tag=LIBRARY_TAG,
+            on_note=notes.append,
+            db_path=get_db_path(),
+            card_db_path=get_card_db_path(),
+            custom_upscale=body.mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return GenerateOut(queued=queued, failed=failed, task_ids=task_ids, notes=notes)
 
 

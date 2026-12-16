@@ -44,6 +44,32 @@ class ModelOptionOut(BaseModel):
     # default. Empty only from a server older than this field.
     tile_presets: list[TilePresetOut] = []
     default_tile_preset: str | None = None
+    scale: int = 4
+    is_imported: bool = False
+    architecture: str | None = None
+
+
+class ImportedModelOut(BaseModel):
+    id: str
+    name: str
+    short_label: str
+    filename: str
+    format: str
+    architecture: str
+    scale: int
+    file_size: int
+    sha256: str
+    created_at: str
+
+
+class ImportedModelUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    short_label: str | None = Field(default=None, min_length=1, max_length=20)
+
+
+class DeleteImportedModelOut(BaseModel):
+    deleted: bool
+    id: str
 
 
 class VersionOut(BaseModel):
@@ -518,7 +544,7 @@ class PdfLayoutIn(BaseModel):
     offset_y_mm: float = 0.0
     guide_width_pt: float = 0.75
     guide_length_mm: float = 2.75
-    export_dpi: int = 1200
+    export_dpi: int = Field(default=1200, ge=1, le=2400)
     preferred_dpi: int | None = None
     preferred_model: str | None = None
     # Source the print run from the cached ~300 DPI Scryfall originals

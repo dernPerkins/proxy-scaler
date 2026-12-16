@@ -334,6 +334,8 @@ export default function BacksPage() {
   const modelsQuery = useQuery({ queryKey: ["models"], queryFn: () => generationApi.listModels() });
   const { settings: upscaleSettings, update: updateUpscaleSettings } =
     useLibraryUpscaleSettings(modelsQuery.data);
+  const selectedModelScale =
+    modelsQuery.data?.find((m) => m.value === upscaleSettings.model)?.scale ?? 4;
 
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [viewingId, setViewingId] = useState<number | null>(null);
@@ -522,7 +524,10 @@ export default function BacksPage() {
                   <SelectMenu
                     options={[
                       { value: "target", label: "Match Target DPI" },
-                      { value: "native", label: "Keep Full 4× (Up to 2400 DPI)" },
+                      {
+                        value: "native",
+                        label: `Keep Full ${selectedModelScale}× (Up to 2400 DPI)`,
+                      },
                     ]}
                     value={upscaleSettings.mode}
                     onChange={(value) => updateUpscaleSettings({ mode: value as LibraryUpscaleMode })}
@@ -537,7 +542,7 @@ export default function BacksPage() {
               <LibraryUpscaleControls
                 sourceDpi={serverSourceDpi("back", selected)}
                 variants={variants}
-                targets={targetsFor("back", selected, upscaleSettings)}
+                targets={targetsFor("back", selected, upscaleSettings, selectedModelScale)}
                 disabledReason={
                   !libraryUpscaleSupported
                     ? "Needs a newer generation server."

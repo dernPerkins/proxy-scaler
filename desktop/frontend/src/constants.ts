@@ -2,12 +2,15 @@
 // what to *generate*) and the PDF tab (which picks which already-generated
 // variant to *print*). Kept in one place so the two lists can't drift.
 export const DPI_OPTIONS = [600, 800, 1200];
+export const MIN_CUSTOM_DPI = 300;
+export const MAX_CUSTOM_DPI = 2400;
 
 // Export DPI is a print-density choice, not a variant selector, so it
 // carries 300 too — printing straight from the ~300 DPI Scryfall
 // originals is a supported path (see ORIGINAL_MODEL below), and any
 // source gets resized to this density at render time regardless.
 export const EXPORT_DPI_OPTIONS = [300, 600, 800, 1200];
+export const POWER_USER_EXPORT_DPI_OPTIONS = [300, 600, 800, 1200, 1600, 2400];
 
 // Sentinel variant for a download-only Scryfall original (no upscale) —
 // mirrors ORIGINAL_MODEL/ORIGINAL_DPI in proxy_scaler/dpi.py. Never a

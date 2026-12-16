@@ -26,6 +26,7 @@ from proxy_scaler.api.schemas import (
 from proxy_scaler.decklist import DeckEntry
 from proxy_scaler.dpi import BACK_SOURCE_MODEL, CUSTOM_SOURCE_MODEL, ORIGINAL_DPI, ORIGINAL_MODEL
 from proxy_scaler.services import generation as generation_service
+from proxy_scaler.upscale import parse_model
 
 router = APIRouter(prefix="/api/gallery", tags=["gallery"])
 
@@ -234,6 +235,10 @@ def regenerate(gallery_item_id: int, body: RegenerateGalleryItemIn) -> GenerateO
             status_code=422,
             detail="Only an upscaled version can be regenerated; use Re-Fetch for an original.",
         )
+    try:
+        parse_model(item["model"], db_path=db_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     task_ids = generation_service.enqueue_face(
         scryfall_id=item["scryfall_id"],
         custom_hash=item["custom_hash"],

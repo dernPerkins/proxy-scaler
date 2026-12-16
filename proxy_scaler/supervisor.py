@@ -148,6 +148,15 @@ def _child_command(role: str, extra_args: list[str] | None = None) -> list[str]:
         # where (see device_probe.py). Frozen builds enable it in
         # frozen_main instead, since a frozen binary ignores -X.
         return [sys.executable, "-X", "faulthandler", "-m", "proxy_scaler.device_probe"]
+    if role == "validate-model":
+        return [
+            sys.executable,
+            "-X",
+            "faulthandler",
+            "-m",
+            "proxy_scaler.imported_models",
+            *extra_args,
+        ]
     raise ValueError(f"unknown role: {role!r}")
 
 
@@ -828,6 +837,10 @@ def frozen_main() -> int:
             from . import device_probe
 
             return device_probe.main()
+        if role == "validate-model":
+            from . import imported_models
+
+            return imported_models.main(remaining)
         if role == "worker":
             from . import worker
 

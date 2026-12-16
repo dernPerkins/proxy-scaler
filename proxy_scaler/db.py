@@ -95,8 +95,13 @@ WORKER_LOG_FILE = _DATA_ROOT / "worker.log"
 # Parsed from the right so numeric collectors are not mistaken for set codes.
 # Model slugs come straight from the enum so the alternation can't drift;
 # longest-first guards against any future slug being a prefix of another.
+# Imported models use minted opaque hex ids (`imported_<12hex>`, no hyphens)
+# so output filenames remain parseable even after a model is renamed or deleted.
 _MODEL_SLUGS = "|".join(
-    re.escape(m.value) for m in sorted(UpscaleModel, key=lambda m: -len(m.value))
+    [
+        *(re.escape(m.value) for m in sorted(UpscaleModel, key=lambda m: -len(m.value))),
+        r"imported_[0-9a-f]{12}",
+    ]
 )
 # Scryfall's printed-language codes, as an explicit closed alternation (not
 # a generic [a-z]{2,3}) so a hyphen-containing collector number can never
@@ -329,6 +334,22 @@ CREATE INDEX IF NOT EXISTS idx_memberships_project_tag
 CREATE TABLE IF NOT EXISTS worker_control (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+
+-- Server-owned catalog of user-imported PyTorch upscale models
+-- (proxy_scaler/imported_models.py, migration 013). Weights live under
+-- <weights_dir>/imported/<filename>.
+CREATE TABLE IF NOT EXISTS imported_models (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    short_label TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    format TEXT NOT NULL,
+    architecture TEXT NOT NULL,
+    scale INTEGER NOT NULL,
+    file_size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL
 );
 """
 
@@ -943,6 +964,26 @@ def _migration_012_add_task_type(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE generation_tasks ADD COLUMN task_type TEXT")
 
 
+def _migration_013_add_imported_models(conn: sqlite3.Connection) -> None:
+    """Add imported_models table for server-owned PyTorch upscale models."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS imported_models (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            short_label TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            format TEXT NOT NULL,
+            architecture TEXT NOT NULL,
+            scale INTEGER NOT NULL,
+            file_size INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+
+
 def _migration_006_split_gallery_registry(conn: sqlite3.Connection) -> None:
     """Split project_gallery_items into the global generated_images
     registry plus the project_gallery_memberships relation (see _SCHEMA).
@@ -1348,8 +1389,13 @@ _MIGRATIONS: list[Migration] = [
         "show it",
         _migration_012_add_task_type,
     ),
+    Migration(
+        13,
+        "add imported_models table for user-imported PyTorch upscale models",
+        _migration_013_add_imported_models,
+    ),
 ]
-SCHEMA_VERSION = 12  # kept in sync with _MIGRATIONS[-1].version
+SCHEMA_VERSION = 13  # kept in sync with _MIGRATIONS[-1].version
 assert _MIGRATIONS[-1].version == SCHEMA_VERSION
 
 # Tables from every schema shape this database has ever had — legacy ones
@@ -1362,6 +1408,7 @@ _KNOWN_TABLES = frozenset(
         "generated_images",
         "project_gallery_memberships",
         "worker_control",
+        "imported_models",
         "projects",
         "project_cards",
         "app_settings",
@@ -2918,6 +2965,143 @@ def clear_cpu_fallback(db_path: Path | str | None = None) -> bool:
         )
         conn.commit()
         return cur.rowcount > 0
+
+
+# --- Imported models -----------------------------------------------------
+
+
+@dataclass
+class ImportedModelRow:
+    """One user-imported PyTorch upscale model stored on this server."""
+
+    id: str
+    name: str
+    short_label: str
+    filename: str
+    format: str
+    architecture: str
+    scale: int
+    file_size: int
+    sha256: str
+    created_at: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> ImportedModelRow:
+        return cls(
+            id=row["id"],
+            name=row["name"],
+            short_label=row["short_label"],
+            filename=row["filename"],
+            format=row["format"],
+            architecture=row["architecture"],
+            scale=int(row["scale"]),
+            file_size=int(row["file_size"]),
+            sha256=row["sha256"],
+            created_at=row["created_at"],
+        )
+
+
+def insert_imported_model(
+    row: ImportedModelRow, db_path: Path | str | None = None
+) -> ImportedModelRow:
+    with connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO imported_models (
+                id, name, short_label, filename, format, architecture,
+                scale, file_size, sha256, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row.id,
+                row.name,
+                row.short_label,
+                row.filename,
+                row.format,
+                row.architecture,
+                row.scale,
+                row.file_size,
+                row.sha256,
+                row.created_at,
+            ),
+        )
+        conn.commit()
+    return row
+
+
+def list_imported_models(
+    db_path: Path | str | None = None,
+) -> list[ImportedModelRow]:
+    with connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM imported_models ORDER BY created_at ASC, rowid ASC"
+        ).fetchall()
+    return [ImportedModelRow.from_row(r) for r in rows]
+
+
+def get_imported_model(
+    model_id: str, db_path: Path | str | None = None
+) -> ImportedModelRow | None:
+    with connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM imported_models WHERE id = ?",
+            (model_id,),
+        ).fetchone()
+    return ImportedModelRow.from_row(row) if row is not None else None
+
+
+def update_imported_model(
+    model_id: str,
+    *,
+    name: str | None = None,
+    short_label: str | None = None,
+    db_path: Path | str | None = None,
+) -> ImportedModelRow | None:
+    updates: list[str] = []
+    params: list[Any] = []
+    if name is not None:
+        updates.append("name = ?")
+        params.append(name)
+    if short_label is not None:
+        updates.append("short_label = ?")
+        params.append(short_label)
+    with connect(db_path) as conn:
+        if updates:
+            params.append(model_id)
+            conn.execute(
+                f"UPDATE imported_models SET {', '.join(updates)} WHERE id = ?",
+                params,
+            )
+            conn.commit()
+        row = conn.execute(
+            "SELECT * FROM imported_models WHERE id = ?",
+            (model_id,),
+        ).fetchone()
+    return ImportedModelRow.from_row(row) if row is not None else None
+
+
+def delete_imported_model(
+    model_id: str, db_path: Path | str | None = None
+) -> bool:
+    with connect(db_path) as conn:
+        cur = conn.execute(
+            "DELETE FROM imported_models WHERE id = ?",
+            (model_id,),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def count_active_tasks_for_model(
+    model_id: str, db_path: Path | str | None = None
+) -> int:
+    with connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM generation_tasks "
+            "WHERE model = ? AND status IN ('pending', 'running')",
+            (model_id,),
+        ).fetchone()
+    return int(row[0]) if row is not None else 0
 
 
 def parse_output_filename(name: str) -> dict[str, Any] | None:

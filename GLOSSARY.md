@@ -66,3 +66,12 @@ _Avoid:_ second front, paired card, back face.
 - Face Art changes what a real Face looks like. A Back Card puts a different card on the Reverse. A Back Image puts a card back there.
 - A Back Card on a double-faced Project Card replaces its Transform Side in print until reset.
 - A Back Card is a user-defined Transform Side for print layout: one setting decides whether either rides on the Reverse or prints as its own card. With back printing off, only a real Transform Side still prints.
+
+## Models & Settings
+
+**Imported Model**
+A user-supplied PyTorch upscale model stored on the generation server and listed under `Imported Models` in model pickers when Power User Mode is on.
+_Avoid:_ custom model (`"Custom"` stays reserved for Custom Image).
+
+**Power User Mode**
+An App Setting, off by default, that unlocks Imported Models and customizable Target DPIs after warning that those options are untested.

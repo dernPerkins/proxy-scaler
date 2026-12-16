@@ -4,7 +4,7 @@ import SelectMenu from "../components/SelectMenu";
 import PresetBar from "../components/PresetBar";
 import { useQuery } from "@tanstack/react-query";
 import { generationApi, ApiError } from "../api/generation";
-import { DPI_OPTIONS } from "../constants";
+import { useProjectDpiOptions } from "../powerUserMode";
 import { useConnection } from "../connection";
 import {
   EXPORT_CARD_NAMES_MIN_SERVER_VERSION,
@@ -114,6 +114,12 @@ export default function ExportPage() {
   const modelsQuery = useQuery({
     queryKey: ["models"],
     queryFn: () => generationApi.listModels(),
+  });
+  const { preferredDpiOptions } = useProjectDpiOptions({
+    projectTag,
+    serverUnavailable,
+    dpiTargets: settings.dpi_targets,
+    preferredDpi: settings.preferred_dpi,
   });
 
   function requestBody(format: ExportZipFormat) {
@@ -311,7 +317,10 @@ export default function ExportPage() {
               <SelectMenu
                 options={[
                   { value: "", label: "Any (highest available)" },
-                  ...DPI_OPTIONS.map((dpi) => ({ value: String(dpi), label: String(dpi) })),
+                  ...preferredDpiOptions.map((dpi) => ({
+                    value: String(dpi),
+                    label: String(dpi),
+                  })),
                 ]}
                 value={settings.preferred_dpi == null ? "" : String(settings.preferred_dpi)}
                 onChange={(value) =>

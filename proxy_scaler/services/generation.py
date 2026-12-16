@@ -22,6 +22,7 @@ from proxy_scaler.dpi import (
     ORIGINAL_DPI,
     ORIGINAL_MODEL,
     custom_upscale_targets,
+    resolve_dpi_targets,
 )
 from proxy_scaler.pipeline import FaceResult, output_filename
 from proxy_scaler.scryfall import (
@@ -30,7 +31,7 @@ from proxy_scaler.scryfall import (
     ScryfallError,
     expand_faces,
 )
-from proxy_scaler.upscale import original_cache_path
+from proxy_scaler.upscale import original_cache_path, parse_model
 
 
 def custom_face(entry) -> CardFaceImage:
@@ -350,6 +351,10 @@ def enqueue_decklist_entries(
         raise ValueError(
             f"custom_upscale must be one of {CUSTOM_UPSCALE_MODES}, got {custom_upscale!r}"
         )
+    model_ref = parse_model(model, db_path=db_path)
+    model = model_ref.value
+    model_scale = model_ref.supported_scales[-1]
+    dpi_targets = resolve_dpi_targets(dpi_targets=dpi_targets)
     # Every Custom Image is registered at its measured native DPI, exactly
     # what Download does, so a deck mixing both worlds comes out fully
     # printable from either button — and an upload that is refused an
@@ -428,7 +433,7 @@ def enqueue_decklist_entries(
                     # row, registered above, is what prints.
                     source_dpi = _custom_source_dpi(face)
                     face_targets = custom_upscale_targets(
-                        custom_upscale, source_dpi, dpi_targets
+                        custom_upscale, source_dpi, dpi_targets, scale=model_scale
                     )
                     if not face_targets and custom_upscale != CUSTOM_UPSCALE_OFF:
                         reached.append((face.face_name, source_dpi))
@@ -753,6 +758,11 @@ def enqueue_back_upscale(
     task_ids)."""
     from proxy_scaler import backs
 
+    model_ref = parse_model(model, db_path=db_path)
+    model = model_ref.value
+    model_scale = model_ref.supported_scales[-1]
+    dpi_targets = resolve_dpi_targets(dpi_targets=dpi_targets)
+
     measured = backs.source_dpi(back_hash)
     if measured is None:
         if on_note:
@@ -813,7 +823,13 @@ def enqueue_back_upscale(
             )
         )
         queued += 1
-    targets = [d for d in custom_upscale_targets(mode, source_dpi, dpi_targets) if wanted(model, d)]
+    targets = [
+        d
+        for d in custom_upscale_targets(
+            mode, source_dpi, dpi_targets, scale=model_scale
+        )
+        if wanted(model, d)
+    ]
     if targets:
         task_ids.extend(
             enqueue_face(

@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import db, debuglog, orphan_watch, pipeline, timing_db
+from . import db, debuglog, imported_models, orphan_watch, pipeline, timing_db
 from . import upscale
 from .dpi import ORIGINAL_MODEL
 
@@ -163,6 +163,11 @@ def _start_one(
     )
     started = time.monotonic()
     try:
+        extra = (
+            {"db_path": db_path}
+            if db_path is not None and imported_models.is_imported_model_id(task.model)
+            else {}
+        )
         pending = pipeline.process_task(
             task,
             on_progress=print,
@@ -170,6 +175,7 @@ def _start_one(
             defer_finish=True,
             on_cpu_fallback=on_cpu_fallback,
             on_original=on_original,
+            **extra,
         )
     except Exception as exc:  # noqa: BLE001 — one bad task must not kill the worker
         db.mark_task_failed(task.id, str(exc), db_path=db_path)

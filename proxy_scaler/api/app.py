@@ -25,6 +25,7 @@ from proxy_scaler.api.routers import (  # noqa: E402 — after logging setup
     export,
     gallery,
     generation,
+    imported_models,
     library,
     misc,
     mpc_catalog,
@@ -70,6 +71,7 @@ app.add_middleware(
 )
 
 app.include_router(misc.router)
+app.include_router(imported_models.router)
 app.include_router(generation.router)
 app.include_router(pdf.router)
 app.include_router(gallery.router)

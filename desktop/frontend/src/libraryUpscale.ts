@@ -13,7 +13,7 @@ import { projectApi } from "./api/project";
 import type { BackImage, CustomImage, LibraryStatus, GenerateResult } from "./api/types";
 import type { ModelOption } from "./api/types";
 import { getApiBaseUrl } from "./config";
-import { DEFAULT_GEN_PATHS, DPI_OPTIONS } from "./constants";
+import { DEFAULT_GEN_PATHS, MAX_CUSTOM_DPI, MIN_CUSTOM_DPI } from "./constants";
 import { recommendedDefaultModel } from "./context/ProjectContext";
 import { syncCustomItems } from "./syncCustoms";
 import { reconcileTileForModel } from "./components/ModelSelect";
@@ -44,7 +44,10 @@ function parse(raw: string | null): LibraryUpscaleSettings {
   try {
     const obj = JSON.parse(raw) as Partial<LibraryUpscaleSettings>;
     const dpis = Array.isArray(obj.dpi_targets)
-      ? obj.dpi_targets.filter((d): d is number => DPI_OPTIONS.includes(d as number))
+      ? obj.dpi_targets.filter(
+          (d): d is number =>
+            Number.isInteger(d) && d >= MIN_CUSTOM_DPI && d <= MAX_CUSTOM_DPI,
+        )
       : base.dpi_targets;
     return {
       model: typeof obj.model === "string" && obj.model ? obj.model : base.model,
@@ -170,11 +173,12 @@ export function targetsFor(
   kind: LibraryKind,
   image: CustomImage | BackImage,
   settings: LibraryUpscaleSettings,
+  scale = 4,
 ): number[] {
   const source = Math.round(serverSourceDpi(kind, image));
   const below = settings.dpi_targets
     .filter((t) => source < t * CUSTOM_UPSCALE_MEET_RATIO)
     .sort((a, b) => a - b);
   if (below.length === 0) return [];
-  return settings.mode === "native" ? [Math.min(source * 4, 2400)] : below;
+  return settings.mode === "native" ? [Math.min(source * scale, MAX_CUSTOM_DPI)] : below;
 }

@@ -210,6 +210,8 @@ export default function DecklistPage() {
   const [exportDecklistOpen, setExportDecklistOpen] = useState(false);
   const readiness = useServerReadiness();
   const connection = useConnection();
+  const modelsQuery = useQuery({ queryKey: ["models"], queryFn: () => generationApi.listModels() });
+  const selectedModelScale = modelsQuery.data?.find((m) => m.value === settings.model)?.scale ?? 4;
   useTourOnFirstView("decklist");
   // The card-row controls only exist once something's been imported.
   useTourWhenPresent("decklist-cards", cards.length > 0, "decklist");
@@ -1504,7 +1506,7 @@ export default function DecklistPage() {
               <SelectMenu
                 options={[
                   { value: "target", label: "Match Target DPI" },
-                  { value: "native", label: "Keep Full 4× (Up to 2400 DPI)" },
+                  { value: "native", label: `Keep Full ${selectedModelScale}× (Up to 2400 DPI)` },
                 ]}
                 value={customResult === "native" ? "native" : "target"}
                 disabled={!customUpscaleSupported}

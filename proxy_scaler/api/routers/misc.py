@@ -19,7 +19,12 @@ from proxy_scaler.api.schemas import (
 )
 from proxy_scaler.pipeline import clear_generated_data, is_custom_source_copy
 from proxy_scaler.upscale import (
+    IMPORTED_MODEL_GROUP,
+    TORCH_DEFAULT_PRESET,
+    TORCH_TILE_PRESETS,
+    Backend,
     UpscaleModel,
+    backend_available,
     model_available,
     default_tile_preset,
     tile_presets_for,
@@ -57,7 +62,7 @@ def list_models() -> list[ModelOptionOut]:
     `[m.value for m in UpscaleModel]`). This endpoint is the fix: the
     enum is the only source of truth, structurally, not just by
     convention."""
-    return [
+    models = [
         ModelOptionOut(
             value=m.value,
             label=m.label,
@@ -72,12 +77,37 @@ def list_models() -> list[ModelOptionOut]:
             default_tile_preset=(
                 default_tile_preset(m).key if default_tile_preset(m) else None
             ),
+            scale=m.supported_scales[-1],
+            is_imported=False,
+            architecture=None,
         )
         for m in UpscaleModel
         # A model whose runtime isn't in this build (ONNX on macOS) is
         # hidden rather than offered and failed.
         if model_available(m)
     ]
+    if backend_available(Backend.TORCH):
+        torch_presets = [
+            TilePresetOut(key=p.key, label=p.label, tile=p.tile)
+            for p in TORCH_TILE_PRESETS
+        ]
+        for row in db.list_imported_models(db_path=get_db_path()):
+            models.append(
+                ModelOptionOut(
+                    value=row.id,
+                    label=row.name,
+                    speed=f"{row.scale}× · {row.architecture}",
+                    backend=Backend.TORCH.value,
+                    group=IMPORTED_MODEL_GROUP,
+                    short_label=row.short_label,
+                    tile_presets=torch_presets,
+                    default_tile_preset=TORCH_DEFAULT_PRESET,
+                    scale=row.scale,
+                    is_imported=True,
+                    architecture=row.architecture,
+                )
+            )
+    return models
 
 
 @router.get("/device", response_model=DeviceOut)

@@ -1,4 +1,5 @@
 import type { ModelOption } from "../api/types";
+import { usePowerUserMode } from "../powerUserMode";
 import SelectMenu from "./SelectMenu";
 
 // The one model dropdown, rendered on the Decklist (generation model), PDF
@@ -61,7 +62,10 @@ export function reconcileTileForModel(
 }
 
 export default function ModelSelect({ value, onChange, models, disabled, anyOption }: Props) {
-  const groups = groupModels(models ?? []);
+  const { enabled: powerUser } = usePowerUserMode();
+  const visibleModels = powerUser ? (models ?? []) : (models ?? []).filter((m) => !m.is_imported);
+  const hiddenMatch = !powerUser ? models?.find((m) => m.is_imported && m.value === value) : undefined;
+  const groups = groupModels(visibleModels);
   const grouped = groups.length > 1;
   const options = [
     ...(anyOption !== undefined ? [{ value: "", label: anyOption }] : []),
@@ -80,8 +84,15 @@ export default function ModelSelect({ value, onChange, models, disabled, anyOpti
       onChange={onChange}
       disabled={disabled}
       // Until the list arrives (or for a model this server doesn't
-      // offer), show the stored id rather than a blank box.
-      placeholder={models === undefined ? "Loading models…" : value}
+      // offer, or an imported model while Power User Mode is off), show
+      // a readable label rather than a blank box.
+      placeholder={
+        models === undefined
+          ? "Loading models…"
+          : hiddenMatch
+            ? `${hiddenMatch.label} (Power User Mode off)`
+            : value
+      }
     />
   );
 }

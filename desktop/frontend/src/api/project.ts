@@ -597,6 +597,12 @@ export const projectApi = {
   setImageCacheEnabled: (enabled: boolean) =>
     invokeCommand<void>("set_image_cache_enabled", { enabled }),
 
+  // App Settings' "Power User Mode" — unlocks Imported Models and customizable
+  // Target DPIs. Off by default.
+  getPowerUserMode: () => invokeCommand<boolean>("get_power_user_mode"),
+  setPowerUserMode: (enabled: boolean) =>
+    invokeCommand<void>("set_power_user_mode", { enabled }),
+
   // The PDF tab's registration-mark inset display unit — app-wide, since
   // the stored inset is always mm and this only changes how it reads.
   getCutterInsetUnit: () => invokeCommand<InsetUnit>("get_cutter_inset_unit"),

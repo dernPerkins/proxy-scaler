@@ -12,7 +12,13 @@ import { generationApi, ApiError } from "../api/generation";
 import { projectApi, type CardRow } from "../api/project";
 import NumberInput from "../components/NumberInput";
 import PdfPagePreview from "../components/PdfPagePreview";
-import { DPI_OPTIONS, EXPORT_DPI_OPTIONS } from "../constants";
+import {
+  EXPORT_DPI_OPTIONS,
+  MAX_CUSTOM_DPI,
+  MIN_CUSTOM_DPI,
+  POWER_USER_EXPORT_DPI_OPTIONS,
+} from "../constants";
+import { useProjectDpiOptions } from "../powerUserMode";
 import { useConnection } from "../connection";
 import {
   BACK_PRINTING_MIN_SERVER_VERSION,
@@ -208,6 +214,31 @@ export default function PdfPage() {
   // and a stored true is not sent.
   const originalsSupported = serverSupportsOriginals(serverVersion);
   const useOriginals = settings.use_originals && originalsSupported;
+  const {
+    powerUser,
+    preferredDpiOptions,
+    customProjectDpis,
+  } = useProjectDpiOptions({
+    projectTag,
+    serverUnavailable,
+    dpiTargets: settings.dpi_targets,
+    preferredDpi: settings.preferred_dpi,
+  });
+  const [customExportDpiInput, setCustomExportDpiInput] = useState("");
+  const [customExportDpiError, setCustomExportDpiError] = useState<string | null>(null);
+
+  function applyCustomExportDpi() {
+    const parsed = Number(customExportDpiInput.trim());
+    if (!Number.isInteger(parsed) || parsed < MIN_CUSTOM_DPI || parsed > MAX_CUSTOM_DPI) {
+      setCustomExportDpiError(
+        `Enter a whole number between ${MIN_CUSTOM_DPI} and ${MAX_CUSTOM_DPI}.`,
+      );
+      return;
+    }
+    setCustomExportDpiError(null);
+    updateLayout("export_dpi", parsed);
+    setCustomExportDpiInput("");
+  }
   // Same silent-drop failure for the cutter fields: an old server would
   // render a sheet with no marks (and page guides through the corners the
   // cutter scans) while the preview claimed otherwise. The controls are
@@ -874,7 +905,10 @@ export default function PdfPage() {
                   <SelectMenu
                     options={[
                       { value: "", label: "Any (highest available)" },
-                      ...DPI_OPTIONS.map((dpi) => ({ value: String(dpi), label: String(dpi) })),
+                      ...preferredDpiOptions.map((dpi) => ({
+                        value: String(dpi),
+                        label: String(dpi),
+                      })),
                     ]}
                     value={layout.preferred_dpi == null ? "" : String(layout.preferred_dpi)}
                     onChange={(value) => updateLayout("preferred_dpi", value ? Number(value) : null)}
@@ -1026,23 +1060,76 @@ export default function PdfPage() {
                     render time, so arbitrary values only invited typos (0,
                     negative) with no matching source anywhere. 300 is offered
                     for printing straight from the Scryfall originals. */}
-                <label className="field">
+                <div className="field">
                   <span>Export DPI</span>
                   {/* A legacy project may hold a hand-typed value from the
                       free-form era — shown as-is so loading it doesn't
                       silently change its output; picking any standard value
-                      replaces it for good. */}
+                      replaces it for good. In Power User Mode, 1600/2400,
+                      project custom DPIs, and a custom entry are also available. */}
                   <SelectMenu
-                    options={[
-                      ...(layout.export_dpi != null && !EXPORT_DPI_OPTIONS.includes(layout.export_dpi)
-                        ? [{ value: String(layout.export_dpi), label: `${layout.export_dpi} (custom)` }]
-                        : []),
-                      ...EXPORT_DPI_OPTIONS.map((dpi) => ({ value: String(dpi), label: String(dpi) })),
-                    ]}
+                    options={(() => {
+                      const base = powerUser
+                        ? Array.from(
+                            new Set([
+                              ...POWER_USER_EXPORT_DPI_OPTIONS,
+                              ...customProjectDpis,
+                              ...(layout.export_dpi != null ? [layout.export_dpi] : []),
+                            ]),
+                          ).sort((a, b) => a - b)
+                        : EXPORT_DPI_OPTIONS;
+                      return [
+                        ...(!powerUser &&
+                        layout.export_dpi != null &&
+                        !EXPORT_DPI_OPTIONS.includes(layout.export_dpi)
+                          ? [
+                              {
+                                value: String(layout.export_dpi),
+                                label: `${layout.export_dpi} (custom)`,
+                              },
+                            ]
+                          : []),
+                        ...base.map((dpi) => ({ value: String(dpi), label: String(dpi) })),
+                      ];
+                    })()}
                     value={String(layout.export_dpi)}
-                    onChange={(value) => updateLayout("export_dpi", Number(value))}
+                    onChange={(value) => {
+                      setCustomExportDpiError(null);
+                      updateLayout("export_dpi", Number(value));
+                    }}
                   />
-                </label>
+                  {powerUser && (
+                    <div className="custom-dpi-add">
+                      <input
+                        type="number"
+                        min={MIN_CUSTOM_DPI}
+                        max={MAX_CUSTOM_DPI}
+                        step={50}
+                        aria-label="Custom Export DPI"
+                        placeholder={`Custom (${MIN_CUSTOM_DPI}–${MAX_CUSTOM_DPI})`}
+                        value={customExportDpiInput}
+                        onChange={(e) => {
+                          setCustomExportDpiInput(e.target.value);
+                          if (customExportDpiError) setCustomExportDpiError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key !== "Enter") return;
+                          e.preventDefault();
+                          applyCustomExportDpi();
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        disabled={!customExportDpiInput.trim()}
+                        onClick={applyCustomExportDpi}
+                      >
+                        Set
+                      </button>
+                    </div>
+                  )}
+                  {customExportDpiError && <p className="error-text">{customExportDpiError}</p>}
+                </div>
               </div>
 
               {/* Decklist-level settings that shape the print run. Card

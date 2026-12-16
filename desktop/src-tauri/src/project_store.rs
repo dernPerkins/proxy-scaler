@@ -3479,6 +3479,36 @@ pub fn set_image_cache_enabled(app: AppHandle, enabled: bool) -> Result<(), Stri
     write_image_cache_enabled(&conn, enabled)
 }
 
+// --- App Settings' "Power User Mode" ---------------------------------------
+//
+// Unlocks Imported Models and customizable Target DPIs after an explicit
+// warning that those features are untested. Off by default when absent.
+
+const POWER_USER_MODE_KEY: &str = "power_user_mode";
+
+fn read_power_user_mode(conn: &Connection) -> Result<bool, String> {
+    Ok(matches!(
+        read_app_setting(conn, POWER_USER_MODE_KEY)?.as_deref(),
+        Some("1") | Some("true")
+    ))
+}
+
+fn write_power_user_mode(conn: &Connection, enabled: bool) -> Result<(), String> {
+    write_app_setting(conn, POWER_USER_MODE_KEY, if enabled { "1" } else { "0" })
+}
+
+#[tauri::command]
+pub fn get_power_user_mode(app: AppHandle) -> Result<bool, String> {
+    let conn = open_db(&app)?;
+    read_power_user_mode(&conn)
+}
+
+#[tauri::command]
+pub fn set_power_user_mode(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let conn = open_db(&app)?;
+    write_power_user_mode(&conn, enabled)
+}
+
 // --- The PDF tab's registration-mark inset unit ----------------------------
 //
 // Display-only ("in" or "mm") — the stored inset is always millimetres, so
@@ -4850,6 +4880,16 @@ mod tests {
         assert!(!read_image_cache_enabled(&conn).expect("read"));
         write_image_cache_enabled(&conn, true).expect("enable");
         assert!(read_image_cache_enabled(&conn).expect("read"));
+    }
+
+    #[test]
+    fn power_user_mode_setting_defaults_off_and_roundtrips() {
+        let conn = test_conn();
+        assert!(!read_power_user_mode(&conn).expect("absent means off"));
+        write_power_user_mode(&conn, true).expect("enable");
+        assert!(read_power_user_mode(&conn).expect("read"));
+        write_power_user_mode(&conn, false).expect("disable");
+        assert!(!read_power_user_mode(&conn).expect("read"));
     }
 
     #[test]

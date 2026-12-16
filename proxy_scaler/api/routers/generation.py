@@ -58,23 +58,26 @@ def generate(body: GenerateIn) -> GenerateOut:
     entries = [_to_deck_entry(e) for e in body.entries]
 
     notes: list[str] = []
-    queued, failed, task_ids = generation_service.enqueue_decklist_entries(
-        entries,
-        model=body.model,
-        dpi_targets=body.dpi_targets,
-        skip_existing=body.skip_existing,
-        tile_size=body.tile_size,
-        output_dir=Path(body.output_dir),
-        cache_dir=Path(body.cache_dir),
-        weights_dir=Path(body.weights_dir),
-        project_tag=body.project_tag,
-        on_note=notes.append,
-        db_path=db_path,
-        card_db_path=get_card_db_path(),
-        custom_upscale=body.custom_upscale,
-        scryfall_upscale=body.scryfall_upscale,
-        image_origin=body.image_origin,
-    )
+    try:
+        queued, failed, task_ids = generation_service.enqueue_decklist_entries(
+            entries,
+            model=body.model,
+            dpi_targets=body.dpi_targets,
+            skip_existing=body.skip_existing,
+            tile_size=body.tile_size,
+            output_dir=Path(body.output_dir),
+            cache_dir=Path(body.cache_dir),
+            weights_dir=Path(body.weights_dir),
+            project_tag=body.project_tag,
+            on_note=notes.append,
+            db_path=db_path,
+            card_db_path=get_card_db_path(),
+            custom_upscale=body.custom_upscale,
+            scryfall_upscale=body.scryfall_upscale,
+            image_origin=body.image_origin,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return GenerateOut(queued=queued, failed=failed, task_ids=task_ids, notes=notes)
 
 

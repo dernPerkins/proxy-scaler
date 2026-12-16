@@ -16,8 +16,10 @@ import {
 import { projectApi, type SettingsBackupInfo } from "../api/project";
 import { useDecklistPanels } from "../decklistPanels";
 import { useImageCacheSetting } from "../imageOrigin";
+import { usePowerUserMode } from "../powerUserMode";
 import { isTauri } from "../tauri";
 import { getUpdateCheckEnabled, setUpdateCheckEnabled } from "../update";
+import ConfirmDialog from "./ConfirmDialog";
 import ModalOverlay from "./ModalOverlay";
 import SelectMenu from "./SelectMenu";
 
@@ -225,17 +227,70 @@ function SettingsBackupRow() {
   );
 }
 
+function PowerUserModeToggle({
+  confirming,
+  setConfirming,
+}: {
+  confirming: boolean;
+  setConfirming: (open: boolean) => void;
+}) {
+  const { enabled, loaded, setEnabled } = usePowerUserMode();
+  return (
+    <div className="field">
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={enabled}
+          disabled={!loaded}
+          onChange={(e) => {
+            if (e.target.checked) {
+              setConfirming(true);
+            } else {
+              setEnabled(false);
+            }
+          }}
+        />
+        Power User Mode
+      </label>
+      <p className="hint">
+        Unlocks Imported Models (user-supplied PyTorch upscale models) and customizable Target and
+        Export DPIs. Turning this off hides those controls without deleting imported models or
+        presets.
+      </p>
+      {confirming && (
+        <ConfirmDialog
+          title="Enable Power User Mode?"
+          confirmLabel="Enable Power User Mode"
+          tone="primary"
+          onConfirm={() => {
+            setConfirming(false);
+            setEnabled(true);
+          }}
+          onCancel={() => setConfirming(false)}
+        >
+          Power User Mode enables features that are untested and may produce errors. While we
+          are open to bug reports, not everything will be followed up on. PyTorch{" "}
+          <code>.pth</code> / <code>.pt</code> / <code>.ckpt</code> model files also use Python
+          pickle and can execute code when loaded—only import weights from trusted sources.
+        </ConfirmDialog>
+      )}
+    </div>
+  );
+}
+
 export default function AppSettingsModal({ onClose }: { onClose: () => void }) {
+  const [confirmingPowerUser, setConfirmingPowerUser] = useState(false);
+
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !confirmingPowerUser) onClose();
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, [onClose, confirmingPowerUser]);
 
   return (
-    <ModalOverlay onClick={onClose}>
+    <ModalOverlay onClick={confirmingPowerUser ? undefined : onClose}>
       <div
         className="modal modal-sm app-settings"
         role="dialog"
@@ -253,6 +308,10 @@ export default function AppSettingsModal({ onClose }: { onClose: () => void }) {
           <ImageCacheToggle />
           <BulkMenuToggle />
           <DebugModeToggle />
+          <PowerUserModeToggle
+            confirming={confirmingPowerUser}
+            setConfirming={setConfirmingPowerUser}
+          />
           <SettingsBackupRow />
         </div>
       </div>

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .upscale import UpscaleModel
+from .upscale import ModelRef
 
 MM_PER_IN = 25.4
 
@@ -15,6 +15,7 @@ CARD_HEIGHT_MM = 88.0
 # User-facing DPI choices
 DPI_OPTIONS: tuple[int, ...] = (600, 800, 1200)
 DEFAULT_DPI = 1200
+MIN_CUSTOM_DPI = 300
 
 # Sentinel variant for a download-only Scryfall original (no upscale).
 # Deliberately NOT an UpscaleModel and NOT in DPI_OPTIONS: parse_model()
@@ -81,6 +82,7 @@ LIBRARY_TAG = "library"
 # MPC bleed at ~58 Mpx, well inside that, and is already 2x the finest
 # selectable print density.
 NATIVE_MAX_DPI = 2400
+MAX_CUSTOM_DPI = NATIVE_MAX_DPI
 
 
 # Upper bound on a declared or requested bleed, per side. Anything past
@@ -140,11 +142,11 @@ def card_aspect_crop_size(
     return max(1, round(w_mm * scale)), max(1, round(h_mm * scale))
 
 
-def native_scale_for_dpi(dpi: int, model: UpscaleModel) -> int:
+def native_scale_for_dpi(dpi: int, model: ModelRef) -> int:
     """Native upscale factor to run before the exact-pixel Lanczos resize.
 
-    Every current model is x4-only, so all DPI targets derive from x4
-    (600/800 DPI downscale from it).
+    Built-in models are x4-only; imported models supply their own native
+    scale (1x, 2x, 4x, etc.).
     """
     return model.supported_scales[-1]
 
@@ -163,17 +165,16 @@ CUSTOM_UPSCALE_MEET_RATIO = 0.9
 
 
 def custom_upscale_targets(
-    mode: str, source_dpi: int, dpi_targets: list[int]
+    mode: str, source_dpi: int, dpi_targets: list[int], *, scale: int = 4
 ) -> list[int]:
     """Which upscaled variants Generate should queue for one Custom Image
     measured at `source_dpi`, given the project's selected targets.
 
     Only an upload *below* a selected target is ever upscaled, and one
     within CUSTOM_UPSCALE_MEET_RATIO of it counts as reaching it: one that
-    reaches every target prints from its source row, and running a 4x
-    model over it would spend GPU time (and, above ~1150 DPI, more memory
-    than a pass can have) to reproduce what is there. Empty for mode
-    "off"."""
+    reaches every target prints from its source row, and running a model
+    over it would spend GPU time (and, above ~1150 DPI, more memory than a
+    pass can have) to reproduce what is there. Empty for mode "off"."""
     if mode not in CUSTOM_UPSCALE_MODES:
         raise ValueError(f"custom_upscale must be one of {CUSTOM_UPSCALE_MODES}, got {mode!r}")
     below = sorted({t for t in dpi_targets if source_dpi < t * CUSTOM_UPSCALE_MEET_RATIO})
@@ -181,14 +182,26 @@ def custom_upscale_targets(
         return []
     if mode == CUSTOM_UPSCALE_TARGET:
         return below
-    return [native_output_dpi(source_dpi)]
+    return [native_output_dpi(source_dpi, scale=scale)]
 
 
 def is_native_custom_dpi(dpi: int) -> bool:
-    """Whether a custom upscale task's DPI came from native_output_dpi
-    rather than the selectable targets: those are written as the model
-    produced them instead of being resampled to an exact box."""
+    """Whether a task's DPI is outside the standard presets (a native
+    custom upscale or a Power User Mode custom Target DPI): _variant_image
+    only keeps raw pixels unresampled when they already sit within 1% of
+    the target box."""
     return dpi not in DPI_OPTIONS
+
+
+def validate_dpi(dpi: int) -> int:
+    """Ensure a Target DPI is a whole number within MIN_CUSTOM_DPI..MAX_CUSTOM_DPI."""
+    if isinstance(dpi, bool) or not isinstance(dpi, int):
+        raise ValueError(f"DPI must be an integer, got {dpi!r}")
+    if dpi < MIN_CUSTOM_DPI or dpi > MAX_CUSTOM_DPI:
+        raise ValueError(
+            f"DPI must be between {MIN_CUSTOM_DPI} and {MAX_CUSTOM_DPI}, got {dpi}"
+        )
+    return dpi
 
 
 def resolve_dpi_targets(
@@ -199,14 +212,12 @@ def resolve_dpi_targets(
 ) -> list[int]:
     if dpi_targets is not None:
         selected = sorted(set(dpi_targets))
-        invalid = [d for d in selected if d not in DPI_OPTIONS]
-        if invalid:
-            raise ValueError(f"DPI must be one of {DPI_OPTIONS}, got {invalid}")
         if not selected:
             raise ValueError("At least one target DPI must be selected.")
+        for d in selected:
+            validate_dpi(d)
         return selected
     if all_dpis:
         return list(DPI_OPTIONS)
-    if dpi not in DPI_OPTIONS:
-        raise ValueError(f"DPI must be one of {DPI_OPTIONS}, got {dpi}")
+    validate_dpi(dpi)
     return [dpi]

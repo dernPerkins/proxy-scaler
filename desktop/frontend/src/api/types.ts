@@ -30,6 +30,22 @@ export interface ModelOption {
   // for torch models.
   tile_presets?: TilePreset[];
   default_tile_preset?: string | null;
+  scale?: number;
+  is_imported?: boolean;
+  architecture?: string | null;
+}
+
+export interface ImportedModel {
+  id: string;
+  name: string;
+  short_label: string;
+  filename: string;
+  format: string;
+  architecture: string;
+  scale: number;
+  file_size: number;
+  sha256: string;
+  created_at: string;
 }
 
 // Mirrors DeviceOut — whether the connected server has a real GPU (CUDA

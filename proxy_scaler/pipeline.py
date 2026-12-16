@@ -48,6 +48,7 @@ from .ncnn_backend import NcnnUpscaler
 from .onnx_backend import OnnxUpscaler
 from .upscale import (
     Backend,
+    ModelRef,
     model_available,
     UpscaleModel,
     Upscaler,
@@ -55,6 +56,7 @@ from .upscale import (
     atomic_write_bytes,
     cache_device_path,
     cache_path,
+    cache_stem,
     effective_tile_size,
     load_or_upscale,
     original_cache_path,
@@ -75,12 +77,22 @@ def _safe_filename_part(text: str) -> str:
     return text or "card"
 
 
+def _model_slug(model: ModelRef | str) -> str:
+    if isinstance(model, str):
+        from . import imported_models
+
+        raw = model.lower().strip()
+        if imported_models.is_imported_model_id(raw):
+            return raw
+    return parse_model(model).value
+
+
 def output_filename(
     face_name: str,
     set_code: str,
     collector: str,
     face_label: str | None,
-    model: UpscaleModel | str | None = None,
+    model: ModelRef | str | None = None,
     dpi: int | None = None,
     *,
     lang: str | None = None,
@@ -110,7 +122,7 @@ def output_filename(
         marker, digest = ("custom", custom_hash) if custom_hash else ("back", back_hash)
         base = f"{_safe_filename_part(face_name)}-{marker}-{str(digest).lower()}"
         if model is not None:
-            base = f"{base}-{parse_model(model).value}"
+            base = f"{base}-{_model_slug(model)}"
         if dpi is not None:
             base = f"{base}-{dpi}dpi"
         return f"{base}.png"
@@ -124,7 +136,7 @@ def output_filename(
     if face_label:
         base = f"{base}-{face_label}"
     if model is not None:
-        base = f"{base}-{parse_model(model).value}"
+        base = f"{base}-{_model_slug(model)}"
     if dpi is not None:
         base = f"{base}-{dpi}dpi"
     if scryfall_id:
@@ -615,7 +627,7 @@ def _write_dpi_variant(
     raw: Image.Image,
     original_path: Path,
     output_dir: Path,
-    model_id: UpscaleModel,
+    model_id: ModelRef,
     dpi: int,
     native_scale: int,
     device: str = "unknown",
@@ -683,7 +695,7 @@ def _phase(timings: object | None, name: str):
 
 
 def _upscalers_for_targets(
-    model_id: UpscaleModel,
+    model_id: ModelRef,
     dpi_targets: list[int],
     weights_dir: Path,
     tile_size: int = 0,
@@ -746,7 +758,7 @@ def _regenerate_face_from_card(
     output_dir: Path,
     cache_dir: Path,
     weights_dir: Path,
-    model_id: UpscaleModel,
+    model_id: ModelRef,
     tile_size: int = 0,
     known_original_path: Path | None = None,
     on_progress: ProgressCallback | None = None,
@@ -928,7 +940,7 @@ def regenerate_face_multi(
     output_dir: Path | None = None,
     cache_dir: Path = Path("imgcache"),
     weights_dir: Path = Path("weights"),
-    model: UpscaleModel | str | None = None,
+    model: ModelRef | str | None = None,
     tile_size: int = 0,
     on_progress: ProgressCallback | None = None,
 ) -> list[FaceResult]:
@@ -1041,7 +1053,8 @@ def invalidate_upscale_cache(
 ) -> None:
     """Drop every cached model/scale upscale of one face. Enumerating the
     enum beats globbing: filenames are deterministic and this can never
-    touch another face's files."""
+    touch another face's files. Also removes any imported-model caches
+    matching `<stem>_<face_part>_imported_*`."""
     for cached_model in UpscaleModel:
         for scale in cached_model.supported_scales:
             stale = cache_path(
@@ -1053,6 +1066,12 @@ def invalidate_upscale_cache(
                 custom_hash=custom_hash,
                 back_hash=back_hash,
             )
+            stale.unlink(missing_ok=True)
+            cache_device_path(stale).unlink(missing_ok=True)
+    if cache_dir.is_dir():
+        face_part = "single" if face_index is None else f"face{face_index}"
+        stem = cache_stem(scryfall_id, custom_hash, back_hash)
+        for stale in cache_dir.glob(f"{stem}_{face_part}_imported_*.png"):
             stale.unlink(missing_ok=True)
             cache_device_path(stale).unlink(missing_ok=True)
 
@@ -1287,6 +1306,7 @@ def process_task(
     defer_finish: bool = False,
     on_cpu_fallback: object | None = None,
     on_original: Callable[[Path], None] | None = None,
+    db_path: Path | str | None = None,
 ) -> FaceResult | PendingTask:
     """Process one generation_tasks row (see db.py) into a FaceResult —
     the unit of work the background worker (worker.py) performs. Shares
@@ -1317,7 +1337,7 @@ def process_task(
     if task.model == BACK_SOURCE_MODEL:
         result = process_back_source_task(task, on_progress=on_progress, timings=timings)
         return PendingTask(lambda: result) if defer_finish else result
-    model_id = parse_model(task.model)
+    model_id = parse_model(task.model, db_path=db_path)
     face = CardFaceImage(
         scryfall_id=task.scryfall_id or "",
         card_name=task.card_name,
@@ -1404,7 +1424,9 @@ def prefetch_original(task: TaskRow) -> Path | None:
     )
 
 
-def expected_face_result(task: TaskRow) -> FaceResult:
+def expected_face_result(
+    task: TaskRow, *, db_path: Path | str | None = None
+) -> FaceResult:
     """Deterministically reconstruct the FaceResult a *done* task produced,
     purely from the task row's own fields — no DB gallery lookup needed.
     Must not be fed download tasks (model == ORIGINAL_MODEL) — parse_model
@@ -1414,7 +1436,7 @@ def expected_face_result(task: TaskRow) -> FaceResult:
     no project_id for the worker to attach a DB gallery row to). Mirrors
     exactly how process_entries()'s skip_existing branch builds a
     FaceResult from cache without re-running the upscaler."""
-    model_id = parse_model(task.model)
+    model_id = parse_model(task.model, db_path=db_path)
     native = native_scale_for_dpi(task.dpi, model_id)
     out_path = Path(task.output_dir) / output_filename(
         task.face_name,
@@ -1473,7 +1495,7 @@ def regenerate_face(
     cache_dir: Path = Path("imgcache"),
     weights_dir: Path = Path("weights"),
     dpi: int | None = None,
-    model: UpscaleModel | str | None = None,
+    model: ModelRef | str | None = None,
     tile_size: int = 0,
     on_progress: ProgressCallback | None = None,
 ) -> FaceResult:
@@ -1499,7 +1521,7 @@ def process_entries(
     dpi: int = DEFAULT_DPI,
     all_dpis: bool = False,
     dpi_targets: list[int] | None = None,
-    model: UpscaleModel | str = UpscaleModel.ULTRASHARP_V2,
+    model: ModelRef | str = UpscaleModel.ULTRASHARP_V2,
     cache_dir: Path = Path("imgcache"),
     weights_dir: Path = Path("weights"),
     skip_existing: bool = False,
